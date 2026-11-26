@@ -1,14 +1,25 @@
+# label-bridge – Docker Compose (auch für das Unraid-Plugin „Docker Compose Manager“)
 services:
   label-bridge:
     image: ghcr.io/schgucke87/label-bridge:latest
-    # build: .
     container_name: label-bridge
     restart: unless-stopped
-    network_mode: host          # nötig, damit Android den Drucker per mDNS findet
+    network_mode: host                 # wichtig: sonst findet Android den Drucker nicht (mDNS)
     volumes:
-      - ./config:/config        # optional config.toml, Job-Archiv unter ./config/jobs
+      - /mnt/user/appdata/label-bridge:/config   # Unraid; sonst z. B. ./config:/config
     environment:
       LB_SERVER_NAME: "DHL Etikett"
       LB_OUTPUT_BACKEND: "zpl"
-      LB_OUTPUT_HOST: "192.168.1.50"   # IP des Labeldruckers
-      LB_LABEL_DPI: "203"
+      # IP des Labeldruckers – oder der FRITZ!Box, wenn der Zebra per USB daran hängt
+      # (dort Heimnetz → USB/Speicher → USB-Fernanschluss für Drucker ausschalten)
+      LB_OUTPUT_HOST: "192.168.178.1"
+      LB_OUTPUT_PORT: "9100"
+      LB_LABEL_DPI: "203"              # 203 oder 300
+      LB_LABEL_WIDTH_MM: "103"
+      LB_LABEL_HEIGHT_MM: "199"
+      # LB_OUTPUT_DARKNESS: "25"       # Druckdichte 0–30
+      # LB_LABEL_OFFSET_X_MM: "0"      # Feinjustage
+      # LB_LABEL_OFFSET_Y_MM: "0"
+    labels:                            # nur für Unraid: Icon und WebUI-Link
+      net.unraid.docker.webui: "http://[IP]:8631/"
+      net.unraid.docker.icon: "https://raw.githubusercontent.com/schgucke87/label-bridge/main/unraid/icon.png"
