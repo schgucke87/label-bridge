@@ -1,0 +1,41 @@
+# label-bridge – Beispielkonfiguration (/etc/label-bridge/config.toml)
+
+[server]
+name = "DHL Etikett"          # so erscheint der Drucker auf Android/iOS/PC
+port = 8631                   # beliebig; Android findet den Port per mDNS
+location = "Büro"
+mdns = true                   # per Bonjour/mDNS ankündigen (für Android nötig)
+# advertise_ip = "192.168.1.10"  # nur nötig, wenn die automatisch gewählte LAN-IP falsch ist
+
+[label]
+width_mm = 103                # DHL-Format 103 × 199 mm; z. B. 100 × 200 oder 101.6 × 203.2 (4×8")
+height_mm = 199
+dpi = 203                     # Auflösung des Labeldruckers (203 oder 300)
+rotate = "auto"               # auto | cw | ccw | 180 | none
+mode = "fit"                  # fit (auf Etikett skalieren) | actual (1:1)
+threshold = 150               # Schwarz/Weiß-Schwelle (0–255); höher = fetter
+offset_x_mm = 0               # Feinjustage, falls der Drucker versetzt druckt
+offset_y_mm = 0
+
+[detect]
+pick = "auto"                 # auto | top | bottom | left | right | page
+margin_mm = 0.5
+on_fail = "error"             # error (Job schlägt fehl) | skip | fit-page (ganze Seite drucken)
+
+[output]
+# Zebra & ZPL-kompatible Drucker (Zebra GK/ZD, viele 4"-Thermodrucker mit ZPL-Emulation)
+backend = "zpl"               # zpl | cups | file
+host = "192.168.1.50"         # IP des Labeldruckers (Port 9100, „raw“)
+port = 9100
+# darkness = 20               # optional: ~SD Druckdichte 0–30
+
+# Alternativ: Drucker mit CUPS-Treiber (Brother QL, DYMO, TSC, Rollo, …)
+# backend = "cups"
+# queue = "Brother_QL_1100"
+# server = "192.168.1.10:631"   # entfernter CUPS-Server (z. B. im Docker-Container nötig)
+# options = ["BrMirror=OFF"]
+
+[archive]
+dir = "/var/spool/label-bridge/jobs"   # im Docker-Container: /config/jobs
+keep_input = true
+keep_days = 30                          # ältere Job-Ordner löschen (0 = nie)

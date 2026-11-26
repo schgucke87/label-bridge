@@ -1,0 +1,14 @@
+[Unit]
+Description=label-bridge – virtueller IPP-Drucker für DHL-Etiketten
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=label-bridge
+WorkingDirectory=/opt/label-bridge
+ExecStart=/opt/label-bridge/venv/bin/python -m labelbridge.server --config /etc/label-bridge/config.toml
+Restart=on-failure
+ReadWritePaths=/var/spool/label-bridge
+
+[Install]
+WantedBy=multi-user.target

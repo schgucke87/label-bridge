@@ -1,0 +1,4 @@
+pytest
+pyflakes
+zxing-cpp
+pymupdf  # nur für Test-Fixtures (AGPL, nicht im Image)

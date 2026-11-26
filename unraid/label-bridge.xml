@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>label-bridge</Name>
+  <Repository>ghcr.io/schgucke87/label-bridge:latest</Repository>
+  <Registry>https://github.com/schgucke87/label-bridge/pkgs/container/label-bridge</Registry>
+  <Network>host</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/schgucke87/label-bridge/issues</Support>
+  <Project>https://github.com/schgucke87/label-bridge</Project>
+  <Overview>Virtueller Netzwerkdrucker (IPP Everywhere / AirPrint) für A4-Versandetiketten. Android druckt ohne Zusatz-App auf „DHL Etikett“; label-bridge schneidet das eigentliche Etikett (z. B. DHL Retoure, 103×199 mm) aus, dreht es und schickt es an einen Labeldrucker (ZPL über TCP 9100 oder CUPS). Netzwerktyp „host“ ist nötig, damit der Drucker per mDNS gefunden wird. Weboberfläche mit Job-Protokoll und Vorschau.</Overview>
+  <Category>Tools: Productivity:</Category>
+  <WebUI>http://[IP]:[PORT:8631]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/schgucke87/label-bridge/main/unraid/label-bridge.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/schgucke87/label-bridge/main/unraid/icon.png</Icon>
+  <ExtraParams/>
+  <PostArgs/>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/label-bridge" Mode="rw" Description="Optionale config.toml und Job-Archiv (jobs/: Eingang, Vorschau, ZPL)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/label-bridge</Config>
+  <Config Name="Druckername" Target="LB_SERVER_NAME" Default="DHL Etikett" Mode="" Description="So erscheint der Drucker auf Android, iPhone und PC." Type="Variable" Display="always" Required="true" Mask="false">DHL Etikett</Config>
+  <Config Name="Labeldrucker IP" Target="LB_OUTPUT_HOST" Default="" Mode="" Description="IP-Adresse des Labeldruckers (ZPL, Port 9100). Leer lassen = nur Vorschau erzeugen, nichts drucken." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Ausgabe" Target="LB_OUTPUT_BACKEND" Default="zpl|cups|file" Mode="" Description="zpl = Zebra/ZPL-Drucker im Netzwerk; cups = über CUPS-Warteschlange (LB_OUTPUT_QUEUE, LB_OUTPUT_SERVER); file = nur Dateien im Archiv." Type="Variable" Display="always" Required="true" Mask="false">zpl</Config>
+  <Config Name="Druckerauflösung (dpi)" Target="LB_LABEL_DPI" Default="203|300" Mode="" Description="Auflösung des Labeldruckers." Type="Variable" Display="always" Required="true" Mask="false">203</Config>
+  <Config Name="Etikettenbreite (mm)" Target="LB_LABEL_WIDTH_MM" Default="103" Mode="" Description="DHL: 103 × 199 mm. 4×8 Zoll: 101.6 × 203.2." Type="Variable" Display="always" Required="true" Mask="false">103</Config>
+  <Config Name="Etikettenhöhe (mm)" Target="LB_LABEL_HEIGHT_MM" Default="199" Mode="" Description="" Type="Variable" Display="always" Required="true" Mask="false">199</Config>
+  <Config Name="Port" Target="LB_SERVER_PORT" Default="8631" Mode="" Description="IPP- und Web-Port (Android findet ihn automatisch per mDNS)." Type="Variable" Display="advanced" Required="true" Mask="false">8631</Config>
+  <Config Name="ZPL-Port" Target="LB_OUTPUT_PORT" Default="9100" Mode="" Description="Raw-Port des Labeldruckers." Type="Variable" Display="advanced" Required="false" Mask="false">9100</Config>
+  <Config Name="Druckdichte (ZPL)" Target="LB_OUTPUT_DARKNESS" Default="" Mode="" Description="Optional 0–30 (~SD). Leer = Druckereinstellung." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Versatz X (mm)" Target="LB_LABEL_OFFSET_X_MM" Default="0" Mode="" Description="Feinjustage nach rechts (+) / links (−)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Versatz Y (mm)" Target="LB_LABEL_OFFSET_Y_MM" Default="0" Mode="" Description="Feinjustage nach unten (+) / oben (−)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Schwellwert" Target="LB_LABEL_THRESHOLD" Default="150" Mode="" Description="Schwarz/Weiß-Schwelle 0–255; höher = fetter." Type="Variable" Display="advanced" Required="false" Mask="false">150</Config>
+  <Config Name="Skalierung" Target="LB_LABEL_MODE" Default="fit|actual" Mode="" Description="fit = auf Etikett skalieren; actual = 1:1." Type="Variable" Display="advanced" Required="false" Mask="false">fit</Config>
+  <Config Name="CUPS-Warteschlange" Target="LB_OUTPUT_QUEUE" Default="" Mode="" Description="Nur bei Ausgabe = cups: Name der Warteschlange." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="CUPS-Server" Target="LB_OUTPUT_SERVER" Default="" Mode="" Description="Nur bei Ausgabe = cups: CUPS-Server, z. B. 192.168.1.10:631." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Archiv behalten (Tage)" Target="LB_ARCHIVE_KEEP_DAYS" Default="30" Mode="" Description="Job-Ordner älter als N Tage löschen (0 = nie)." Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+  <Config Name="Angekündigte IP" Target="LB_SERVER_ADVERTISE_IP" Default="" Mode="" Description="Nur setzen, wenn Android den Drucker findet, aber nicht erreicht: LAN-IP des Unraid-Servers (z. B. 192.168.1.10). Leer = automatisch (ohne Docker-/VM-Bridges)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Standort" Target="LB_SERVER_LOCATION" Default="" Mode="" Description="Wird auf den Geräten als Druckerstandort angezeigt." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>
