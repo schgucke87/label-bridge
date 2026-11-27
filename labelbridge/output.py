@@ -19,7 +19,11 @@ from PIL import Image
 MM = 25.4
 
 
-def to_zpl(img: Image.Image, darkness: int | None = None) -> bytes:
+def _opt_int(v) -> int | None:
+    return None if v in (None, "") else int(v)
+
+
+def to_zpl(img: Image.Image, darkness: int | None = None, speed: int | None = None) -> bytes:
     img = img.convert("1")
     w, h = img.size
     row_bytes = (w + 7) // 8
@@ -28,8 +32,10 @@ def to_zpl(img: Image.Image, darkness: int | None = None) -> bytes:
     hexdata = raw.hex().upper()
     total = row_bytes * h
     cmds = ["^XA", "^PON", "^LH0,0", f"^PW{w}", f"^LL{h}"]
-    if darkness is not None:
-        cmds.append(f"~SD{darkness:02d}")
+    if _opt_int(darkness) is not None:
+        cmds.append(f"~SD{_opt_int(darkness):02d}")
+    if _opt_int(speed) is not None:
+        cmds.append(f"^PR{_opt_int(speed)}")
     cmds += [f"^FO0,0^GFA,{total},{total},{row_bytes},{hexdata}^FS", "^XZ"]
     return "\n".join(cmds).encode("ascii")
 
@@ -38,6 +44,14 @@ def to_pdf(img: Image.Image, dpi: int) -> bytes:
     buf = io.BytesIO()
     img.convert("L").save(buf, "PDF", resolution=dpi)
     return buf.getvalue()
+
+
+def reachable(host: str, port: int = 9100, timeout: float = 1.0) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def send_tcp(data: bytes, host: str, port: int = 9100, timeout: float = 15.0) -> None:
@@ -62,7 +76,7 @@ def deliver(img: Image.Image, cfg: dict, label: dict, outdir: Path | None) -> st
         outdir.mkdir(parents=True, exist_ok=True)
         img.save(outdir / "label.png", dpi=(dpi, dpi))
     if backend == "zpl":
-        data = to_zpl(img, cfg.get("darkness"))
+        data = to_zpl(img, cfg.get("darkness"), cfg.get("speed"))
         if outdir is not None:
             (outdir / "label.zpl").write_bytes(data)
         if cfg.get("host"):
@@ -70,8 +84,10 @@ def deliver(img: Image.Image, cfg: dict, label: dict, outdir: Path | None) -> st
             return f"ZPL an {cfg['host']}:{cfg.get('port', 9100)} gesendet"
         return "ZPL erzeugt (kein host konfiguriert)"
     if backend == "cups":
+        if not cfg.get("queue"):
+            raise RuntimeError("Keine CUPS-Warteschlange eingestellt")
         send_cups(to_pdf(img, dpi), cfg["queue"], label["width_mm"], label["height_mm"],
-                  cfg.get("options", []), cfg.get("server"))
+                  cfg.get("options", []), cfg.get("server") or None)
         return f"an CUPS-Warteschlange {cfg['queue']} übergeben"
     if outdir is not None:
         (outdir / "label.pdf").write_bytes(to_pdf(img, dpi))

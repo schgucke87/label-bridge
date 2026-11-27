@@ -13,6 +13,7 @@ height_mm = 199
 dpi = 203                     # Auflösung des Labeldruckers (203 oder 300)
 rotate = "auto"               # auto | cw | ccw | 180 | none
 mode = "fit"                  # fit (auf Etikett skalieren) | actual (1:1)
+scale_percent = 100           # zusätzlich skalieren, z. B. 97
 threshold = 150               # Schwarz/Weiß-Schwelle (0–255); höher = fetter
 offset_x_mm = 0               # Feinjustage, falls der Drucker versetzt druckt
 offset_y_mm = 0
@@ -28,6 +29,7 @@ backend = "zpl"               # zpl | cups | file
 host = "192.168.1.50"         # IP des Labeldruckers (Port 9100, „raw“)
 port = 9100
 # darkness = 20               # optional: ~SD Druckdichte 0–30
+# speed = 3                   # optional: ^PR Druckgeschwindigkeit (Zoll/s)
 
 # Alternativ: Drucker mit CUPS-Treiber (Brother QL, DYMO, TSC, Rollo, …)
 # backend = "cups"
@@ -39,3 +41,30 @@ port = 9100
 dir = "/var/spool/label-bridge/jobs"   # im Docker-Container: /config/jobs
 keep_input = true
 keep_days = 30                          # ältere Job-Ordner löschen (0 = nie)
+
+# ---------------------------------------------------------------------------
+# Alles Folgende lässt sich auch bequem in der Weboberfläche unter
+# „Einstellungen“ ändern (wird in settings.json neben dieser Datei gespeichert).
+
+[web]
+password = ""                 # optional: Passwort für die Weboberfläche (Benutzername beliebig)
+
+[mqtt]
+enabled = false
+host = "192.168.178.20"       # MQTT-Broker, z. B. Mosquitto-Add-on von Home Assistant
+port = 1883
+username = ""
+password = ""
+prefix = "label-bridge"       # Topics: label-bridge/status, /job, /power/state, /cmd/…
+discovery = true              # Home-Assistant-Gerät automatisch anlegen
+discovery_prefix = "homeassistant"
+
+[power]
+enabled = false               # Druckersteckdose vor dem Druck ein-, danach ausschalten
+on_topic = ""                 # z. B. Tasmota "cmnd/zebra/POWER"; leer = nur HA-Schalter „Drucker-Strom“
+on_payload = "ON"
+off_topic = ""                # leer = wie on_topic
+off_payload = "OFF"
+boot_delay_s = 10             # Startzeit des Druckers (USB an FRITZ!Box: eher 15–20)
+wait_timeout_s = 60
+off_after_min = 10            # 0 = nie automatisch aus

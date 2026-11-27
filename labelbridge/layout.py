@@ -11,7 +11,8 @@ MM = 25.4
 
 def compose(img: Image.Image, src_dpi: float, *, width_mm: float, height_mm: float, dpi: int,
             rotate: str = "auto", mode: str = "fit", threshold: int = 150,
-            offset_x_mm: float = 0.0, offset_y_mm: float = 0.0) -> Image.Image:
+            offset_x_mm: float = 0.0, offset_y_mm: float = 0.0,
+            scale_percent: float = 100.0) -> Image.Image:
     """Gibt ein 1-bit-Bild in Etikettengröße (Hochformat) zurück.
 
     rotate: auto | none | cw | ccw | 180 | auto-cw | auto-ccw
@@ -20,6 +21,7 @@ def compose(img: Image.Image, src_dpi: float, *, width_mm: float, height_mm: flo
     mode:   fit    = auf Etikett skalieren (Seitenverhältnis bleibt; gleicht verkleinert
                      gedruckte A4-Seiten aus, max. Faktor 1.25)
             actual = Originalgröße (1:1), verkleinert nur, falls es nicht passt
+    scale_percent: zusätzliche Skalierung danach (z. B. 97 = etwas kleiner, Rand gewinnen)
     """
     flip_check = rotate == "auto"
     if rotate.startswith("auto"):
@@ -40,6 +42,7 @@ def compose(img: Image.Image, src_dpi: float, *, width_mm: float, height_mm: flo
         scale = min(fit, scale * 1.25)
     elif img.width * scale > cw or img.height * scale > ch:
         scale = fit
+    scale *= float(scale_percent or 100) / 100
     if abs(scale - 1.0) > 1e-3:
         img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))),
                          Image.LANCZOS)

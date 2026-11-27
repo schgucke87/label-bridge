@@ -3,3 +3,4 @@ pillow>=10
 numpy>=1.26
 zeroconf>=0.130
 ifaddr>=0.2
+paho-mqtt>=2.0

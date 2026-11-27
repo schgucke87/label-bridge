@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/schgucke87/label-bridge/issues</Support>
   <Project>https://github.com/schgucke87/label-bridge</Project>
-  <Overview>Virtueller Netzwerkdrucker (IPP Everywhere / AirPrint) für A4-Versandetiketten. Android druckt ohne Zusatz-App auf „DHL Etikett“; label-bridge schneidet das eigentliche Etikett (z. B. DHL Retoure, 103×199 mm) aus, dreht es und schickt es an einen Labeldrucker (ZPL über TCP 9100 oder CUPS). Netzwerktyp „host“ ist nötig, damit der Drucker per mDNS gefunden wird. Weboberfläche mit Job-Protokoll und Vorschau.</Overview>
+  <Overview>Virtueller Netzwerkdrucker (IPP Everywhere / AirPrint) für A4-Versandetiketten. Android druckt ohne Zusatz-App auf „DHL Etikett“; label-bridge schneidet das eigentliche Etikett (z. B. DHL Retoure, 103×199 mm) aus, dreht es und schickt es an einen Labeldrucker (ZPL über TCP 9100 oder CUPS). Netzwerktyp „host“ ist nötig, damit der Drucker per mDNS gefunden wird. Weboberfläche mit Job-Protokoll, Vorschau, Einstellungen (Versatz, Skalierung, Druckdichte …), Testdruck und MQTT/Home Assistant (Druckersteckdose automatisch schalten).</Overview>
   <Category>Tools: Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8631]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/schgucke87/label-bridge/main/unraid/label-bridge.xml</TemplateURL>
@@ -23,6 +23,7 @@
   <Config Name="Druckerauflösung (dpi)" Target="LB_LABEL_DPI" Default="203|300" Mode="" Description="Auflösung des Labeldruckers." Type="Variable" Display="always" Required="true" Mask="false">203</Config>
   <Config Name="Etikettenbreite (mm)" Target="LB_LABEL_WIDTH_MM" Default="103" Mode="" Description="DHL: 103 × 199 mm. 4×8 Zoll: 101.6 × 203.2." Type="Variable" Display="always" Required="true" Mask="false">103</Config>
   <Config Name="Etikettenhöhe (mm)" Target="LB_LABEL_HEIGHT_MM" Default="199" Mode="" Description="" Type="Variable" Display="always" Required="true" Mask="false">199</Config>
+  <Config Name="Web-Passwort" Target="LB_WEB_PASSWORD" Default="" Mode="" Description="Optional: schützt Weboberfläche und Einstellungen (Benutzername beliebig). Leer = ohne Passwort." Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Port" Target="LB_SERVER_PORT" Default="8631" Mode="" Description="IPP- und Web-Port (Android findet ihn automatisch per mDNS)." Type="Variable" Display="advanced" Required="true" Mask="false">8631</Config>
   <Config Name="ZPL-Port" Target="LB_OUTPUT_PORT" Default="9100" Mode="" Description="Raw-Port des Labeldruckers." Type="Variable" Display="advanced" Required="false" Mask="false">9100</Config>
   <Config Name="Druckdichte (ZPL)" Target="LB_OUTPUT_DARKNESS" Default="" Mode="" Description="Optional 0–30 (~SD). Leer = Druckereinstellung." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>

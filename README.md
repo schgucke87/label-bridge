@@ -141,7 +141,101 @@ Nach dem ersten Druck vom Handy steht in der Weboberfläche
 | `Connection refused` / `timed out` | USB-Fernanschluss noch aktiv oder falsche IP |
 | Druck zu blass | `LB_OUTPUT_DARKNESS: "25"` (0–30) |
 | Etikett versetzt | `LB_LABEL_OFFSET_X_MM` / `LB_LABEL_OFFSET_Y_MM`, z. B. `"-1.5"` |
+| Etikett versetzt/zu groß | *Einstellungen* → Testdruck, Versatz/Skalierung mit der Vorschau anpassen |
 | Drucker erscheint nicht auf dem Handy | Handy und Server im selben Netz (nicht im Gäste-WLAN); bei mehreren Netzen `LB_SERVER_ADVERTISE_IP` setzen |
+
+## Weboberfläche
+
+`http://<server-ip>:8631/`
+
+- **Druckjobs:** Status von Drucker, MQTT und Strom, Liste aller Jobs mit
+  Etikett-Vorschau, **Neu drucken** pro Job und **Testdruck**.
+- **Einstellungen:** alle Parameter, gruppiert. Sie wirken ab dem nächsten
+  Druckjob, ohne Neustart (außer Druckername/Standort).
+  - **Versatz X/Y**, **Skalierung**, Etikettengröße, Drehung, Schwarz/Weiß-Schwelle
+  - **Druckdichte** und **Geschwindigkeit** (ZPL), Drucker-IP, Ausgabe
+  - **Strom über Smart Home** und **MQTT** (siehe unten)
+  - Erkennung, Archiv
+- **Vorschau:** zeigt das letzte Etikett und das Testmuster mit den
+  eingegebenen, noch *nicht gespeicherten* Werten. Mit den Pfeilen verschiebt man
+  den Versatz in 0,5-mm-Schritten.
+- **Testdruck:** Kalibrier-Etikett mit Rahmen 2 mm vom Rand, Mittelkreuz und
+  mm-Skalen. Liegt der Rahmen schief, lässt sich der nötige Versatz direkt ablesen.
+
+Gespeichert wird in `settings.json` im Appdata-Ordner, und nur das, was vom
+Ausgangswert abweicht. **Werte aus der Weboberfläche haben Vorrang** vor
+Umgebungsvariablen und `config.toml`. „Auf Ausgangswerte zurücksetzen“ verwirft
+sie wieder.
+
+Optional schützt `LB_WEB_PASSWORD` die Oberfläche (HTTP-Basic-Auth, Benutzername
+beliebig). Das Drucken vom Handy bleibt davon unberührt.
+
+## Smart Home: Drucker per MQTT ein- und ausschalten
+
+Der Labeldrucker kann an einer schaltbaren Steckdose hängen und ist dann nur an,
+wenn gedruckt wird:
+
+1. Ein Druckjob kommt herein → label-bridge schaltet die Steckdose per MQTT ein.
+2. Es wartet, bis der Drucker erreichbar ist, plus die eingestellte
+   **Startzeit**. Danach wird gedruckt.
+3. Nach **„Ausschalten nach (min)“** ohne weiteren Druck schaltet es wieder aus.
+
+Einrichtung unter *Einstellungen → MQTT* (Broker-IP, Benutzer, Passwort) und
+*Strom über Smart Home* → „Automatisch schalten“.
+
+### Variante A: Steckdose direkt schalten
+
+| Steckdose | Topic zum Einschalten | Nachricht ein / aus |
+|---|---|---|
+| Tasmota | `cmnd/<gerät>/POWER` | `ON` / `OFF` |
+| zigbee2mqtt | `zigbee2mqtt/<name>/set` | `{"state":"ON"}` / `{"state":"OFF"}` |
+| Shelly Plus/Pro (Gen2+) | `<shelly-id>/command/switch:0` | `on` / `off` |
+| Shelly Gen1 | `shellies/<shelly-id>/relay/0/command` | `on` / `off` |
+
+### Variante B: über Home Assistant
+
+„Topic zum Einschalten“ leer lassen. Mit aktivierter **Home-Assistant-Discovery**
+erscheint ein Gerät mit dem Namen des Druckers und diesen Entitäten:
+
+| Entität | Funktion |
+|---|---|
+| Schalter **Drucker-Strom** | wird von label-bridge ein- und ausgeschaltet; per Hand schaltbar |
+| Binärsensor **Drucker erreichbar** | Port 9100 des Druckers offen |
+| Sensor **Status** | `idle` / `printing` |
+| Sensor **Letzter Druckjob** | `fertig` / `Fehler`, Details als Attribute |
+| Knopf **Testdruck** | druckt das Kalibrier-Etikett |
+| Knopf **Letztes Etikett neu drucken** | |
+
+Eine Automation lässt die echte Steckdose dem Schalter folgen. Die Entitäts-IDs
+können bei dir abweichen:
+
+```yaml
+alias: Zebra-Steckdose folgt label-bridge
+triggers:
+  - trigger: state
+    entity_id: switch.label_bridge_power
+actions:
+  - action: "switch.turn_{{ trigger.to_state.state | lower }}"
+    target:
+      entity_id: switch.zebra_steckdose
+```
+
+**Startzeit:** Hängt der Zebra per USB an der FRITZ!Box, ist Port 9100 (die
+FRITZ!Box) immer erreichbar, auch wenn der Drucker noch bootet. Dann die
+Startzeit auf **15–20 s** stellen.
+
+### MQTT-Topics
+
+| Topic | Inhalt |
+|---|---|
+| `label-bridge/status` | `online` / `offline` (Last Will) |
+| `label-bridge/state` | `idle` / `printing` |
+| `label-bridge/job`, `…/job/state` | letzter Job als JSON bzw. `fertig` / `Fehler` |
+| `label-bridge/power/state` | `ON` / `OFF` |
+| `label-bridge/printer/reachable` | `ON` / `OFF` |
+| `label-bridge/cmd/power` ← | `ON` / `OFF` schalten |
+| `label-bridge/cmd/test_print` ← | Testdruck |
+| `label-bridge/cmd/reprint` ← | letztes Etikett neu drucken |
 
 ## Einstellungen (Umgebungsvariablen)
 
@@ -164,6 +258,13 @@ setzen. Leere Variablen werden ignoriert.
 | `LB_LABEL_MODE` | `fit` | `fit` (auf Etikett skalieren) oder `actual` (1:1) |
 | `LB_SERVER_ADVERTISE_IP` | automatisch | per mDNS angekündigte LAN-IP (bei mehreren Netzen) |
 | `LB_ARCHIVE_KEEP_DAYS` | `30` | alte Jobs im Archiv löschen (0 = nie) |
+| `LB_LABEL_SCALE_PERCENT` | `100` | zusätzliche Skalierung in % |
+| `LB_OUTPUT_SPEED` | – | ZPL-Druckgeschwindigkeit (Zoll/s) |
+| `LB_WEB_PASSWORD` | – | Passwort für die Weboberfläche |
+| `LB_MQTT_ENABLED`, `LB_MQTT_HOST`, `LB_MQTT_PORT`, `LB_MQTT_USERNAME`, `LB_MQTT_PASSWORD` | aus / – / 1883 | MQTT-Broker |
+| `LB_POWER_ENABLED`, `LB_POWER_ON_TOPIC`, `LB_POWER_ON_PAYLOAD`, `LB_POWER_BOOT_DELAY_S`, `LB_POWER_OFF_AFTER_MIN` | aus / – / ON / 10 / 10 | Steckdose schalten |
+
+Bequemer geht das alles in der Weboberfläche unter *Einstellungen*.
 
 Wahlweise legt man eine `config.toml` in den Appdata-Ordner
 (`/mnt/user/appdata/label-bridge/config.toml`). Umgebungsvariablen haben Vorrang.
@@ -233,4 +334,8 @@ CUPS-Konformitätsprüfung `ipptool ipp-everywhere.test`.
 | `labelbridge/layout.py` | Drehen, Skalieren, 1-bit |
 | `labelbridge/output.py` | ZPL, TCP 9100, CUPS, Datei |
 | `labelbridge/core.py` | Konfiguration (Datei + Umgebungsvariablen) und Ablauf |
+| `labelbridge/settings.py` | Einstellungsmenü: Felder, Prüfung, `settings.json` |
+| `labelbridge/web.py` | HTML der Weboberfläche |
+| `labelbridge/mqttbridge.py` | MQTT, Home-Assistant-Discovery, Strom-Automatik |
+| `labelbridge/testprint.py` | Kalibrier-Etikett |
 | `unraid/label-bridge.xml` | Unraid-Vorlage |

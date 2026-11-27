@@ -17,6 +17,9 @@ services:
       LB_LABEL_DPI: "203"              # 203 oder 300
       LB_LABEL_WIDTH_MM: "103"
       LB_LABEL_HEIGHT_MM: "199"
+      # LB_WEB_PASSWORD: "geheim"      # optional: Passwort für die Weboberfläche
+      # Alles Weitere (Versatz, Skalierung, Druckdichte, MQTT …) bequem in der
+      # Weboberfläche unter „Einstellungen“. Die Werte dort haben Vorrang.
       # LB_OUTPUT_DARKNESS: "25"       # Druckdichte 0–30
       # LB_LABEL_OFFSET_X_MM: "0"      # Feinjustage
       # LB_LABEL_OFFSET_Y_MM: "0"
