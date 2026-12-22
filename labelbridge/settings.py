@@ -39,10 +39,19 @@ class Group:
     fields: list[Field]
 
 
-GROUPS = [
+ROTATE_CHOICES = [
+    ("auto", "automatisch (Hochformat, Strichcodes unten)"), ("auto-cw", "Hochformat, im Uhrzeigersinn"),
+    ("auto-ccw", "Hochformat, gegen den Uhrzeigersinn"), ("cw", "immer 90° im Uhrzeigersinn"),
+    ("ccw", "immer 90° gegen den Uhrzeigersinn"), ("180", "180°"), ("none", "nicht drehen")]
+
+PROFILE_GROUPS = [
+    Group("profile", "Virtueller Drucker", "Jedes Profil erscheint auf dem Handy als eigener Drucker.", [
+        Field("server", "name", "text", "Druckername", "So erscheint der Drucker auf Handy und PC."),
+        Field("profile", "enabled", "bool", "Aktiv", "Inaktive Profile werden nicht angekündigt und nehmen "
+              "keine Druckjobs an."),
+    ]),
     Group("label", "Etikett", "Format, Position und Größe des gedruckten Etiketts.", [
-        Field("label", "width_mm", "float", "Breite (mm)", "DHL: 103 × 199 mm, 4×8 Zoll: 101.6 × 203.2",
-              min=20, max=120, step="0.1"),
+        Field("label", "width_mm", "float", "Breite (mm)", min=20, max=120, step="0.1"),
         Field("label", "height_mm", "float", "Höhe (mm)", min=20, max=300, step="0.1"),
         Field("label", "offset_x_mm", "float", "Versatz X (mm)", "+ nach rechts, − nach links",
               min=-30, max=30, step="0.1"),
@@ -52,11 +61,31 @@ GROUPS = [
               "Zusätzlich vergrößern/verkleinern, z. B. 97 für etwas mehr Rand", min=50, max=150, step="0.5"),
         Field("label", "mode", "choice", "Größe", choices=[
             ("fit", "auf Etikett einpassen (empfohlen)"), ("actual", "Originalgröße 1:1")]),
-        Field("label", "rotate", "choice", "Drehung", choices=[
-            ("auto", "automatisch (Strichcodes unten)"), ("cw", "90° im Uhrzeigersinn"),
-            ("ccw", "90° gegen den Uhrzeigersinn"), ("180", "180°"), ("none", "nicht drehen")]),
+        Field("label", "rotate", "choice", "Drehung", choices=ROTATE_CHOICES),
         Field("label", "threshold", "int", "Schwarz/Weiß-Schwelle",
               "0–255; höher = fetter, niedriger = feiner", min=50, max=250, step="1"),
+    ]),
+    Group("detect", "Erkennung", "Wie das Etikett auf der Seite gefunden wird. Den Bereich legt man am "
+          "einfachsten im Seiten-Editor fest.", [
+        Field("detect", "method", "choice", "Methode", choices=[
+            ("auto", "automatisch: Schnittlinie + Strichcode-Hälfte (DHL)"),
+            ("region", "fester Bereich (Seiten-Editor)"),
+            ("page", "ganze Seite (z. B. fertiges 10×15-PDF)")]),
+        Field("detect", "pick", "choice", "Hälfte (nur automatisch)", choices=[
+            ("auto", "automatisch (Hälfte mit Strichcodes)"), ("top", "obere Hälfte"),
+            ("bottom", "untere Hälfte"), ("left", "linke Hälfte"), ("right", "rechte Hälfte")]),
+        Field("detect", "region_x_mm", "float", "Bereich links (mm)", min=0, max=600, step="0.5"),
+        Field("detect", "region_y_mm", "float", "Bereich oben (mm)", min=0, max=900, step="0.5"),
+        Field("detect", "region_w_mm", "float", "Bereich Breite (mm)", min=5, max=600, step="0.5"),
+        Field("detect", "region_h_mm", "float", "Bereich Höhe (mm)", min=5, max=900, step="0.5"),
+        Field("detect", "region_trim", "bool", "Auf Inhalt zuschneiden",
+              "Weißen Rand im Bereich entfernen – macht kleine Verschiebungen im PDF unempfindlich."),
+        Field("detect", "region_pages", "choice", "Seiten", choices=[
+            ("first", "nur erste Seite"), ("all", "jede Seite (mehrere Etiketten)")]),
+        Field("detect", "on_fail", "choice", "Wenn nichts erkannt wird", choices=[
+            ("error", "nicht drucken, Fehler anzeigen"), ("fit-page", "ganze Seite verkleinert drucken"),
+            ("skip", "Seite überspringen")]),
+        Field("detect", "margin_mm", "float", "Rand um den Ausschnitt (mm)", min=0, max=10, step="0.1"),
     ]),
     Group("output", "Drucker", "Wohin das Etikett geschickt wird.", [
         Field("output", "backend", "choice", "Ausgabe", choices=[
@@ -75,8 +104,11 @@ GROUPS = [
         Field("output", "queue", "text", "CUPS-Warteschlange", "Nur bei Ausgabe = CUPS"),
         Field("output", "server", "text", "CUPS-Server", "Nur bei CUPS, z. B. 192.168.178.10:631"),
     ]),
+]
+
+GLOBAL_GROUPS = [
     Group("power", "Strom über Smart Home", "Druckersteckdose per MQTT vor dem Druck ein- und danach "
-          "wieder ausschalten. Braucht eine MQTT-Verbindung (unten).", [
+          "wieder ausschalten (gilt für alle Profile). Braucht eine MQTT-Verbindung (unten).", [
         Field("power", "enabled", "bool", "Automatisch schalten"),
         Field("power", "on_topic", "text", "Topic zum Einschalten",
               "Direkt die Steckdose, z. B. Tasmota: cmnd/zebra/POWER · zigbee2mqtt: zigbee2mqtt/Zebra/set. "
@@ -102,25 +134,19 @@ GROUPS = [
               "Legt in Home Assistant automatisch ein Gerät mit Schalter, Sensoren und Knöpfen an."),
         Field("mqtt", "discovery_prefix", "text", "Discovery-Präfix", "Standard: homeassistant"),
     ]),
-    Group("detect", "Erkennung", "Wie das Etikett auf der A4-Seite gefunden wird.", [
-        Field("detect", "pick", "choice", "Etikett-Bereich", choices=[
-            ("auto", "automatisch (Hälfte mit Strichcodes)"), ("top", "obere Hälfte"),
-            ("bottom", "untere Hälfte"), ("left", "linke Hälfte"), ("right", "rechte Hälfte")]),
-        Field("detect", "on_fail", "choice", "Wenn nichts erkannt wird", choices=[
-            ("error", "nicht drucken, Fehler anzeigen"), ("fit-page", "ganze Seite verkleinert drucken"),
-            ("skip", "Seite überspringen")]),
-        Field("detect", "margin_mm", "float", "Rand um den Ausschnitt (mm)", min=0, max=10, step="0.1"),
-    ]),
     Group("server", "Allgemein", "", [
-        Field("server", "name", "text", "Druckername", "So erscheint der Drucker auf dem Handy.", restart=True),
-        Field("server", "location", "text", "Standort", restart=True),
+        Field("server", "location", "text", "Standort", "Wird auf den Geräten beim Drucker angezeigt."),
         Field("archive", "keep_days", "int", "Jobs aufbewahren (Tage)", "0 = nie löschen",
               min=0, max=3650, step="1"),
         Field("archive", "keep_input", "bool", "Original-PDF speichern",
               "Nötig für „Neu drucken“ und die Vorschau mit geänderten Einstellungen."),
     ]),
 ]
-FIELDS = [f for g in GROUPS for f in g.fields]
+PROFILE_FIELDS = [f for g in PROFILE_GROUPS for f in g.fields]
+GLOBAL_FIELDS = [f for g in GLOBAL_GROUPS for f in g.fields]
+FIELDS = PROFILE_FIELDS + GLOBAL_FIELDS
+PROFILE_SECTIONS = ("label", "detect", "output", "profile")  # plus server.name
+GLOBAL_SECTIONS = ("mqtt", "power", "archive", "web", "server")
 
 
 def settings_path(config_path: str | None) -> Path:
@@ -160,6 +186,8 @@ def _parse(f: Field, raw: str | None, current):
     if f.kind == "password":
         return current if raw == "" else raw
     if f.kind in ("text",):
+        if f.name == "server.name" and not raw:
+            raise ValueError("darf nicht leer sein")
         return raw
     if f.kind == "choice":
         allowed = [c for c, _ in f.choices]
@@ -177,17 +205,19 @@ def _parse(f: Field, raw: str | None, current):
     return int(round(val)) if f.kind in ("int", "optint") else val
 
 
-def parse_form(form: dict[str, str], current: dict, base: dict) -> tuple[dict, dict, dict[str, str]]:
+def parse_form(form: dict[str, str], current: dict, base: dict,
+               fields: list[Field] | None = None) -> tuple[dict, dict, dict[str, str]]:
     """Formular → (neue effektive Konfiguration, Overrides relativ zu base, Fehler je Feld)."""
+    fields = FIELDS if fields is None else fields
     cfg = copy.deepcopy(current)
     errors: dict[str, str] = {}
-    for f in FIELDS:
+    for f in fields:
         try:
-            cfg[f.section][f.key] = _parse(f, form.get(f.name), current[f.section].get(f.key))
+            cfg.setdefault(f.section, {})[f.key] = _parse(f, form.get(f.name), current.get(f.section, {}).get(f.key))
         except ValueError as e:
             errors[f.name] = str(e)
     overrides: dict = {}
-    for f in FIELDS:
+    for f in fields:
         new, old = cfg[f.section].get(f.key), base.get(f.section, {}).get(f.key)
         if new != old and not (isinstance(new, (int, float)) and isinstance(old, (int, float)) and
                                float(new) == float(old)):

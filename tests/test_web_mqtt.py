@@ -195,37 +195,54 @@ def _form(printer, **changes):
     return {**_browser_form(printer.cfg), **changes}
 
 
-def test_settings_save_preview_reset(srv):
+def _saved(tmp) -> dict:
+    return json.loads((tmp / "settings.json").read_text())
+
+
+def test_profile_save_preview_reset(srv):
     port, printer, _fake, tmp = srv
-    st, _, body = _http(port, "GET", "/settings")
+    st, _, body = _http(port, "GET", "/profiles/dhl")
     assert st == 200 and "Versatz X" in body.decode()
 
     # Vorschau: nichts speichern, Hinweis zeigen
-    st, _, body = _http(port, "POST", "/settings", _form(printer, **{"label.offset_x_mm": "2", "action": "preview"}))
+    st, _, body = _http(port, "POST", "/profiles/dhl", _form(printer, **{"label.offset_x_mm": "2", "action": "preview"}))
     assert st == 200 and "noch nicht gespeichert" in body.decode()
     assert not (tmp / "settings.json").exists()
 
     # Pfeil: Versatz +0,5
-    st, _, body = _http(port, "POST", "/settings", _form(printer, nudge="x+0.5"))
+    st, _, body = _http(port, "POST", "/profiles/dhl", _form(printer, nudge="x+0.5"))
     assert 'name="label.offset_x_mm" value="0.5"' in body.decode()
 
     # Ungültiger Wert → Fehler, nichts gespeichert
-    st, _, body = _http(port, "POST", "/settings", _form(printer, **{"output.darkness": "99", "action": "save"}))
+    st, _, body = _http(port, "POST", "/profiles/dhl", _form(printer, **{"output.darkness": "99", "action": "save"}))
     assert "Bitte die markierten Felder" in body.decode() and not (tmp / "settings.json").exists()
 
     # Speichern
-    st, hdr, _ = _http(port, "POST", "/settings", _form(printer, **{"label.offset_x_mm": "1.5",
-                                                                     "label.scale_percent": "97",
-                                                                     "action": "save"}))
-    assert st == 303 and hdr["Location"] == "/settings?m=saved"
-    assert json.loads((tmp / "settings.json").read_text()) == {"label": {"offset_x_mm": 1.5, "scale_percent": 97.0}}
+    st, hdr, _ = _http(port, "POST", "/profiles/dhl", _form(printer, **{"label.offset_x_mm": "1.5",
+                                                                         "label.scale_percent": "97",
+                                                                         "action": "save"}))
+    assert st == 303 and hdr["Location"] == "/profiles/dhl?m=saved"
+    assert _saved(tmp)["profiles"][0] == {"id": "dhl", "overrides": {"label": {"offset_x_mm": 1.5,
+                                                                                "scale_percent": 97.0}}}
     assert printer.cfg["label"]["offset_x_mm"] == 1.5
-    assert "geändert" in _http(port, "GET", "/settings")[2].decode()
+    assert "geändert" in _http(port, "GET", "/profiles/dhl")[2].decode()
 
     # Zurücksetzen
-    st, hdr, _ = _http(port, "POST", "/actions/reset", {})
+    st, hdr, _ = _http(port, "POST", "/profiles/dhl/reset", {})
     assert st == 303 and printer.cfg["label"]["offset_x_mm"] == 0.0
-    assert json.loads((tmp / "settings.json").read_text()) == {}
+    assert _saved(tmp)["profiles"][0]["overrides"] == {}
+
+
+def test_global_settings(srv):
+    port, printer, _fake, tmp = srv
+    st, _, body = _http(port, "GET", "/settings")
+    assert st == 200 and "MQTT" in body.decode() and "Versatz X" not in body.decode()
+    form = {**_browser_form(printer.cfg), "power.boot_delay_s": "17", "action": "save"}
+    st, hdr, _ = _http(port, "POST", "/settings", form)
+    assert hdr["Location"] == "/settings?m=saved" and _saved(tmp)["global"] == {"power": {"boot_delay_s": 17}}
+    assert printer.pcfg("dhl")["power"]["boot_delay_s"] == 17
+    _http(port, "POST", "/actions/reset", {})
+    assert _saved(tmp)["global"] == {}
 
 
 def test_testprint_reprint_and_status(srv):
@@ -249,7 +266,7 @@ def test_testprint_reprint_and_status(srv):
 
 def test_password_and_csrf(srv):
     port, printer, _fake, _tmp = srv
-    printer.cfg["web"]["password"] = "pw"
+    printer.update_global({"web": {"password": "pw"}})
     assert _http(port, "GET", "/settings")[0] == 401
     auth = {"Authorization": "Basic " + base64.b64encode(b"admin:pw").decode()}
     assert _http(port, "GET", "/settings", headers=auth)[0] == 200

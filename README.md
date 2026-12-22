@@ -1,8 +1,15 @@
 # label-bridge
 
-Virtueller Netzwerkdrucker, der A4-Versandetiketten (z. B. DHL Retoure) annimmt,
-das eigentliche Etikett ausschneidet und **direkt auf einem Labeldrucker**
-(103 × 199 mm, 4 × 8", …) ausgibt.
+Virtueller Netzwerkdrucker, der A4-Versandetiketten annimmt, das eigentliche
+Etikett ausschneidet und **direkt auf einem Labeldrucker** (103 × 199 mm,
+100 × 150 mm, 4 × 8" …) ausgibt.
+
+- **DHL ist fertig eingerichtet** und funktioniert sofort.
+- Für andere Versanddienstleister legst du einfach weitere **virtuelle Drucker
+  (Profile)** an. Jeder erscheint auf dem Handy als eigener Drucker, mit eigenem
+  Etikettenformat und eigenem Zuschnitt.
+- Den Ausschnitt legst du im **Seiten-Editor** fest: Rahmen über die
+  Beispielseite ziehen, fertig.
 
 Auf **Android** braucht man **keine App**: Der Drucker meldet sich per mDNS als
 IPP-Everywhere-Drucker an, und der eingebaute „Standard-Druckdienst“ findet ihn
@@ -144,18 +151,61 @@ Nach dem ersten Druck vom Handy steht in der Weboberfläche
 | Etikett versetzt/zu groß | *Einstellungen* → Testdruck, Versatz/Skalierung mit der Vorschau anpassen |
 | Drucker erscheint nicht auf dem Handy | Handy und Server im selben Netz (nicht im Gäste-WLAN); bei mehreren Netzen `LB_SERVER_ADVERTISE_IP` setzen |
 
+## Mehrere Drucker & eigene Etiketten
+
+Unter **Drucker & Etiketten** in der Weboberfläche:
+
+| Profil | Erkennung | Typische Verwendung |
+|---|---|---|
+| **DHL Etikett** (vorinstalliert) | automatisch: Schnittlinie + Hälfte mit Strichcodes | DHL Retoure, DHL Paketmarke |
+| eigenes Profil, „Bereich im Seiten-Editor festlegen“ | fester Bereich (mm) auf der Seite | Hermes, DPD, GLS, UPS … als A4-PDF |
+| eigenes Profil, „Fertiges Etikett-PDF“ | ganze Seite, auf Inhalt zugeschnitten | 10×15-PDFs (eBay, Vinted, Amazon …) |
+| eigenes Profil, „Automatisch wie DHL“ | Schnittlinie oder Etikett-Block mit Strichcodes | Etiketten mit Schnittlinie oder klar abgesetztem Block |
+
+**Neues Etikett einrichten:**
+
+1. *Drucker & Etiketten* → **Neues Profil** → Name, z. B. „Hermes Etikett“ →
+   Vorlage „Eigenes Etikett“ → *Anlegen*. Die Druckerverbindung wird vom
+   DHL-Profil übernommen.
+2. Der **Seiten-Editor** öffnet sich. Eine Beispielseite (PDF) **hochladen**
+   oder einmal vom Handy an den neuen Drucker drucken und
+   **„Letzten Druckjob verwenden“** wählen.
+3. Den **Rahmen** über das Etikett ziehen (Maus oder Finger), verschieben oder an
+   den Ecken anpassen. **„Automatisch erkennen“** liefert meist schon einen
+   passenden Vorschlag. Rechts erscheint sofort das fertige Etikett.
+4. Bei Bedarf **Drehung** wählen. „Auf Inhalt zuschneiden“ entfernt weißen
+   Rand und gleicht kleine Verschiebungen im PDF aus.
+5. **Bereich speichern**. Unter *Einstellungen* des Profils noch das
+   **Etikettenformat** wählen (Knöpfe 103×199, 100×150, 4×6″ …), dazu Versatz,
+   Druckdichte usw.
+
+Nach wenigen Sekunden erscheint der neue Drucker auf dem Handy. Beim Drucken
+wählst du einfach den passenden aus. Jedes Profil kann einen **anderen
+Labeldrucker** ansprechen. Profile lassen sich **kopieren**, **deaktivieren**
+und **löschen**; das DHL-Standardprofil bleibt immer erhalten.
+
+| Profil | Drucker-Adresse (IPP) |
+|---|---|
+| DHL Etikett | `ipp://<server>:8631/ipp/print` (wie bisher) |
+| weitere | `ipp://<server>:8631/ipp/print/<profil-id>` |
+
+Ohne Schnittlinie sucht auch die automatische Erkennung jetzt den
+zusammenhängenden **Etikett-Block mit Strichcodes**. Viele Etiketten
+funktionieren dadurch schon ohne Seiten-Editor.
+
 ## Weboberfläche
 
 `http://<server-ip>:8631/`
 
 - **Druckjobs:** Status von Drucker, MQTT und Strom, Liste aller Jobs mit
   Etikett-Vorschau, **Neu drucken** pro Job und **Testdruck**.
-- **Einstellungen:** alle Parameter, gruppiert. Sie wirken ab dem nächsten
-  Druckjob, ohne Neustart (außer Druckername/Standort).
-  - **Versatz X/Y**, **Skalierung**, Etikettengröße, Drehung, Schwarz/Weiß-Schwelle
+- **Drucker & Etiketten:** Profile mit allen Etikett-Einstellungen. Sie wirken
+  ab dem nächsten Druckjob, ohne Neustart:
+  - **Versatz X/Y**, **Skalierung**, Etikettenformat, Drehung, Schwarz/Weiß-Schwelle
   - **Druckdichte** und **Geschwindigkeit** (ZPL), Drucker-IP, Ausgabe
-  - **Strom über Smart Home** und **MQTT** (siehe unten)
-  - Erkennung, Archiv
+  - Erkennung und **Seiten-Editor**
+- **Einstellungen:** global für alle Drucker, also **Strom über Smart Home**,
+  **MQTT** (siehe unten), Standort und Archiv.
 - **Vorschau:** zeigt das letzte Etikett und das Testmuster mit den
   eingegebenen, noch *nicht gespeicherten* Werten. Mit den Pfeilen verschiebt man
   den Versatz in 0,5-mm-Schritten.
@@ -163,7 +213,9 @@ Nach dem ersten Druck vom Handy steht in der Weboberfläche
   mm-Skalen. Liegt der Rahmen schief, lässt sich der nötige Versatz direkt ablesen.
 
 Gespeichert wird in `settings.json` im Appdata-Ordner, und nur das, was vom
-Ausgangswert abweicht. **Werte aus der Weboberfläche haben Vorrang** vor
+Ausgangswert abweicht. Beispielseiten für den Seiten-Editor liegen unter
+`samples/`. Eine `settings.json` aus älteren Versionen wird automatisch
+übernommen. **Werte aus der Weboberfläche haben Vorrang** vor
 Umgebungsvariablen und `config.toml`. „Auf Ausgangswerte zurücksetzen“ verwirft
 sie wieder.
 
@@ -240,7 +292,9 @@ Startzeit auf **15–20 s** stellen.
 ## Einstellungen (Umgebungsvariablen)
 
 Alle Werte aus `config.example.toml` lassen sich als `LB_<ABSCHNITT>_<SCHLÜSSEL>`
-setzen. Leere Variablen werden ignoriert.
+setzen. Leere Variablen werden ignoriert. Sie bilden die Ausgangswerte. Die
+`LB_LABEL_*`-, `LB_DETECT_*`- und `LB_OUTPUT_*`-Werte gelten für das
+DHL-Profil, neue Profile übernehmen davon die Druckerverbindung.
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
@@ -302,12 +356,22 @@ Papierformat A4 → Drucken.
 Rein bildbasiert. Das ist robust gegen ungewöhnliche PDFs und funktioniert
 genauso, wenn Android Rasterdaten statt PDF schickt.
 
-1. **Schnittlinie** (gestrichelt) nahe der Seitenmitte suchen.
-2. Die Hälfte mit **1D-Strichcodes** wählen: viele identische, wechselreiche
-   Scanlinien hintereinander. Ein QR-Code in der Infohälfte zählt nicht.
+**Automatisch** (DHL-Profil):
+
+1. **Schnittlinie** (gestrichelt) nahe der Seitenmitte suchen und die Hälfte mit
+   **1D-Strichcodes** wählen: viele identische, wechselreiche Scanlinien
+   hintereinander. Ein QR-Code in der Infohälfte zählt nicht.
+2. Ohne Schnittlinie den **zusammenhängenden Druckblock mit den meisten
+   Strichcodes** nehmen. Hinweistexte, die durch Weißraum getrennt sind, fallen
+   dabei weg.
 3. Auf den bedruckten Bereich zuschneiden, ins Hochformat drehen, bei Bedarf um
    180° wenden, sodass die Strichcodes unten liegen.
-4. Auf das Etikett skalieren, harter Schwellwert ohne Dithering.
+
+**Fester Bereich** (Seiten-Editor): den Ausschnitt in mm nehmen, optional auf den
+Inhalt zuschneiden. **Ganze Seite:** die Seite auf ihren Inhalt zuschneiden.
+
+Danach in allen Fällen: auf das Etikett skalieren, harter Schwellwert ohne
+Dithering.
 
 Wird kein Etikett erkannt, schlägt der Job fehl und ist in der Weboberfläche
 sichtbar. Es wird also nie ein falsch beschnittenes Etikett gedruckt.
@@ -330,12 +394,13 @@ CUPS-Konformitätsprüfung `ipptool ipp-everywhere.test`.
 | `labelbridge/server.py` | IPP-Everywhere-Server, Job-Warteschlange, mDNS, Weboberfläche |
 | `labelbridge/ipp.py` | IPP-Binärprotokoll (RFC 8010) |
 | `labelbridge/rasterin.py` | PDF / PWG-Raster / URF / JPEG einlesen |
-| `labelbridge/detect.py` | Schnittlinie, Etikett-Hälfte, Zuschnitt |
+| `labelbridge/detect.py` | Schnittlinie, Etikett-Hälfte/-Block, fester Bereich, Zuschnitt |
 | `labelbridge/layout.py` | Drehen, Skalieren, 1-bit |
 | `labelbridge/output.py` | ZPL, TCP 9100, CUPS, Datei |
 | `labelbridge/core.py` | Konfiguration (Datei + Umgebungsvariablen) und Ablauf |
-| `labelbridge/settings.py` | Einstellungsmenü: Felder, Prüfung, `settings.json` |
-| `labelbridge/web.py` | HTML der Weboberfläche |
+| `labelbridge/settings.py` | Einstellungsfelder (Profil/global) und Prüfung |
+| `labelbridge/profiles.py` | Profile (virtuelle Drucker), `settings.json`, Beispielseiten |
+| `labelbridge/web.py` | HTML der Weboberfläche inkl. Seiten-Editor |
 | `labelbridge/mqttbridge.py` | MQTT, Home-Assistant-Discovery, Strom-Automatik |
 | `labelbridge/testprint.py` | Kalibrier-Etikett |
 | `unraid/label-bridge.xml` | Unraid-Vorlage |

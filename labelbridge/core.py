@@ -14,7 +14,10 @@ DEFAULTS = {
     "label": {"width_mm": 103.0, "height_mm": 199.0, "dpi": 203, "rotate": "auto",
               "mode": "fit", "scale_percent": 100.0, "threshold": 150,
               "offset_x_mm": 0.0, "offset_y_mm": 0.0},
-    "detect": {"pick": "auto", "margin_mm": 0.5, "on_fail": "error"},
+    "detect": {"method": "auto", "pick": "auto", "margin_mm": 0.5, "on_fail": "error",
+               "region_x_mm": 0.0, "region_y_mm": 0.0, "region_w_mm": 210.0, "region_h_mm": 148.5,
+               "region_trim": True, "region_pages": "first"},
+    "profile": {"enabled": True},
     "output": {"backend": "zpl", "host": "", "port": 9100, "darkness": "", "speed": "",
                "queue": "", "server": ""},
     "archive": {"dir": "/var/spool/label-bridge/jobs", "keep_input": True, "keep_days": 30},
@@ -98,8 +101,11 @@ def process(data: bytes, cfg: dict, outdir: Path | None, log=print, copies: int 
     pages = rasterin.load(data, dpi=lab["dpi"])
     log(f"{len(pages)} Seite(n), Format {rasterin.sniff(data)}")
     results = []
+    det = cfg["detect"]
+    if det.get("method") in ("region", "page") and det.get("region_pages", "first") == "first":
+        pages = pages[:1]
     for i, page in enumerate(pages, 1):
-        region = detect.locate(page.image, page.dpi, cfg["detect"]["pick"], cfg["detect"]["margin_mm"])
+        region = detect.find(page.image, page.dpi, det)
         if region is None:
             msg = f"Seite {i}: kein Etikett erkannt"
             if cfg["detect"]["on_fail"] == "skip":

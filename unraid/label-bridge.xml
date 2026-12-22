@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/schgucke87/label-bridge/issues</Support>
   <Project>https://github.com/schgucke87/label-bridge</Project>
-  <Overview>Virtueller Netzwerkdrucker (IPP Everywhere / AirPrint) für A4-Versandetiketten. Android druckt ohne Zusatz-App auf „DHL Etikett“; label-bridge schneidet das eigentliche Etikett (z. B. DHL Retoure, 103×199 mm) aus, dreht es und schickt es an einen Labeldrucker (ZPL über TCP 9100 oder CUPS). Netzwerktyp „host“ ist nötig, damit der Drucker per mDNS gefunden wird. Weboberfläche mit Job-Protokoll, Vorschau, Einstellungen (Versatz, Skalierung, Druckdichte …), Testdruck und MQTT/Home Assistant (Druckersteckdose automatisch schalten).</Overview>
+  <Overview>Virtuelle Netzwerkdrucker (IPP Everywhere / AirPrint) für A4-Versandetiketten. Android druckt ohne Zusatz-App; label-bridge schneidet das eigentliche Etikett aus, dreht es und schickt es an einen Labeldrucker (ZPL über TCP 9100 oder CUPS). DHL ist vorinstalliert, weitere Versanddienstleister lassen sich als eigene Drucker mit Seiten-Editor einrichten. Netzwerktyp „host“ ist nötig, damit der Drucker per mDNS gefunden wird. Weboberfläche mit Job-Protokoll, Vorschau, Einstellungen (Versatz, Skalierung, Druckdichte …), Testdruck und MQTT/Home Assistant (Druckersteckdose automatisch schalten).</Overview>
   <Category>Tools: Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8631]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/schgucke87/label-bridge/main/unraid/label-bridge.xml</TemplateURL>

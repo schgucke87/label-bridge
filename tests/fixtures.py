@@ -51,3 +51,24 @@ def a4_pdf() -> bytes:
                 page.draw_rect(pymupdf.Rect(40 + c * 3, 700 + r * 3, 43 + c * 3, 703 + r * 3),
                                color=None, fill=(0, 0, 0))
     return a4.tobytes(garbage=3, deflate=True)
+
+
+CARRIER_CODES = ["123456789012", "98765432109876"]
+
+
+def carrier_pdf() -> bytes:
+    """Etikett eines anderen Versanddienstleisters: 100×150 mm hochkant oben links, ohne Schnittlinie,
+    unten Hinweistext – nur mit festem Bereich zuverlässig zu greifen."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595.28, height=841.89)
+    x0, y0 = 10 * MM, 10 * MM
+    page.draw_rect(pymupdf.Rect(x0, y0, x0 + 100 * MM, y0 + 150 * MM), color=(0, 0, 0), width=1)
+    page.insert_text((x0 + 6 * MM, y0 + 12 * MM), "PAKETDIENST X", fontsize=18)
+    for i, line in enumerate(["An: Erika Beispiel", "Hauptstr. 5", "11111 Irgendwo"]):
+        page.insert_text((x0 + 6 * MM, y0 + (28 + i * 7) * MM), line, fontsize=13)
+    _itf(page, x0 + 12 * MM, y0 + 70 * MM, CARRIER_CODES[0], 25 * MM)
+    _itf(page, x0 + 8 * MM, y0 + 110 * MM, CARRIER_CODES[1], 28 * MM)
+    for i in range(14):  # Hinweise rechts und unten
+        page.insert_text((125 * MM, (20 + i * 8) * MM), "Hinweis zum Versand", fontsize=9)
+        page.insert_text((15 * MM, (190 + i * 6) * MM), "Bitte Etikett gut sichtbar aufkleben. " * 3, fontsize=8)
+    return doc.tobytes(garbage=3, deflate=True)

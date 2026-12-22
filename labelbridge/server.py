@@ -26,7 +26,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import ipp, output, settings, testprint, web
+from . import detect, ipp, output, profiles, rasterin, settings, testprint, web
 from .core import load_config, needs_printer, process, prune_archive
 from .ipp import Attr
 from .mqttbridge import MqttBridge, Power
@@ -75,8 +75,10 @@ def _icon() -> bytes:
 
 
 class Job:
-    def __init__(self, jid: int, name: str, user: str, fmt: str, copies: int, kind: str = "print"):
+    def __init__(self, jid: int, name: str, user: str, fmt: str, copies: int, kind: str = "print",
+                 profile: str = profiles.DEFAULT_ID):
         self.id, self.name, self.user, self.format, self.copies = jid, name, user, fmt, copies
+        self.profile = profile
         self.kind = kind  # print | test
         self.state, self.reasons, self.message = PENDING, ["none"], ""
         self.created, self.completed = int(time.time()), 0
@@ -99,12 +101,9 @@ class Printer:
     def __init__(self, cfg: dict, settings_file: Path | None = None):
         self.base = cfg  # Standard + config.toml + Umgebungsvariablen
         self.settings_file = settings_file
-        self.overrides = settings.load_overrides(settings_file) if settings_file else {}
-        self.cfg = settings.apply(cfg, self.overrides)
-        cfg = self.cfg
-        s = cfg["server"]
-        self.name = s["name"]
-        self.uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"label-bridge.{socket.gethostname()}.{self.name}"))
+        self.store = profiles.Store(cfg, settings_file)
+        self.host = socket.gethostname()
+        self.uuid = self.uuid_for(profiles.DEFAULT_ID)
         self.start = time.time()
         self.start_dt = _now_ipp()
         self.jobs: dict[int, Job] = {}
@@ -115,8 +114,37 @@ class Printer:
             "test_print": self.test_print, "reprint": self.reprint_last,
             "power": lambda on: self.power.manual(on)})
         self.power = Power(lambda: self.cfg, self.mqtt)
-        self._reach: tuple[float, bool | None] = (0.0, None)
+        self._reach: dict[str, tuple[float, bool]] = {}
+        self.advertiser: Advertiser | None = None
         threading.Thread(target=self._worker, daemon=True).start()
+
+    # ------------------------------------------------------------ Profile
+    @property
+    def cfg(self) -> dict:
+        """Konfiguration des DHL-Standardprofils inkl. globaler Werte (MQTT, Strom …)."""
+        return self.store.cfg(profiles.DEFAULT_ID)
+
+    @property
+    def name(self) -> str:
+        return self.store.name(profiles.DEFAULT_ID)
+
+    def pcfg(self, pid: str) -> dict:
+        return self.store.cfg(pid if self.store.get(pid) else profiles.DEFAULT_ID)
+
+    def uuid_for(self, pid: str) -> str:
+        if pid == profiles.DEFAULT_ID:  # wie in Version 1 → Handy erkennt den Drucker wieder
+            return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"label-bridge.{self.host}.{self.base['server']['name']}"))
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"label-bridge.{self.host}.profile.{pid}"))
+
+    @staticmethod
+    def rp(pid: str) -> str:
+        return "ipp/print" if pid == profiles.DEFAULT_ID else f"ipp/print/{pid}"
+
+    def profiles_changed(self) -> None:
+        self._reach.clear()
+        self.mqtt.reconfigure()
+        if self.advertiser:
+            self.advertiser.sync()
 
     # ------------------------------------------------------------ Laufzeit
     def start_services(self) -> None:
@@ -130,40 +158,53 @@ class Printer:
             self.printer_reachable(force=True)
             time.sleep(30)
 
-    def printer_reachable(self, force: bool = False) -> bool | None:
-        out = self.cfg["output"]
-        if out.get("backend") != "zpl" or not out.get("host"):
-            return None
-        if force or time.time() - self._reach[0] > 15:
-            ok = output.reachable(out["host"], out.get("port") or 9100, timeout=1.0)
-            if ok != self._reach[1]:
-                self.mqtt.publish("printer/reachable", "ON" if ok else "OFF", retain=True)
-            self._reach = (time.time(), ok)
-        return self._reach[1]
+    @staticmethod
+    def target(cfg: dict) -> tuple[str, str | None]:
+        out = cfg["output"]
+        if out.get("backend") == "zpl" and out.get("host"):
+            return f"{out['host']}:{out.get('port') or 9100}", "zpl"
+        if out.get("backend") == "cups":
+            return f"CUPS {out.get('queue') or '?'}", "cups"
+        return "nur Vorschau", None
 
-    def update_settings(self, overrides: dict) -> None:
-        self.overrides = overrides
-        if self.settings_file:
-            settings.save_overrides(self.settings_file, overrides)
-        self.cfg = settings.apply(self.base, overrides)
-        self._reach = (0.0, None)
-        self.mqtt.reconfigure()
+    def printer_reachable(self, force: bool = False, cfg: dict | None = None) -> bool | None:
+        cfg = cfg or self.cfg
+        tgt, kind = self.target(cfg)
+        if kind != "zpl":
+            return None
+        cached = self._reach.get(tgt)
+        if force or cached is None or time.time() - cached[0] > 15:
+            out = cfg["output"]
+            ok = output.reachable(out["host"], out.get("port") or 9100, timeout=1.0)
+            if cfg is self.cfg or tgt == self.target(self.cfg)[0]:
+                if cached is None or ok != cached[1]:
+                    self.mqtt.publish("printer/reachable", "ON" if ok else "OFF", retain=True)
+            self._reach[tgt] = (time.time(), ok)
+        return self._reach[tgt][1]
+
+    def update_global(self, overrides: dict) -> None:
+        self.store.set_global(overrides)
+        self.profiles_changed()
+
+    def update_profile(self, pid: str, overrides: dict) -> None:
+        self.store.set_profile(pid, overrides)
+        self.profiles_changed()
 
     def status(self) -> dict:
-        out, pw = self.cfg["output"], self.cfg["power"]
-        backend = out.get("backend")
-        if backend == "zpl" and out.get("host"):
-            target, label = f"{out['host']}:{out.get('port') or 9100}", ""
-        elif backend == "cups":
-            target, label = f"CUPS {out.get('queue') or '?'}", "CUPS"
-        else:
-            target, label = "nur Vorschau", "druckt nicht"
-        if pw.get("enabled"):
-            power = "ein" if self.power.on else "aus"
-        else:
-            power = "nicht genutzt"
-        return {"name": self.name, "printer": {"target": target, "label": label,
-                                               "reachable": self.printer_reachable()},
+        pw = self.cfg["power"]
+        power = ("ein" if self.power.on else "aus") if pw.get("enabled") else "nicht genutzt"
+        printers, seen = [], set()
+        for pid in self.store.ids():
+            c = self.store.cfg(pid)
+            tgt, kind = self.target(c)
+            if tgt in seen:
+                continue
+            seen.add(tgt)
+            printers.append({"target": tgt, "label": {"cups": "CUPS", None: "druckt nicht"}.get(kind, ""),
+                             "reachable": self.printer_reachable(cfg=c)})
+        plist = [{"id": pid, "name": self.store.name(pid), "enabled": self.store.cfg(pid)["profile"]["enabled"]}
+                 for pid in self.store.ids()]
+        return {"name": self.name, "printer": printers[0], "printers": printers, "profiles": plist,
                 "mqtt": self.mqtt.status(), "power": power,
                 "power_available": bool(pw.get("enabled") or (self.cfg["mqtt"].get("enabled") and pw.get("on_topic"))),
                 "jobs": len(self.jobs)}
@@ -174,15 +215,17 @@ class Printer:
                 return (j.dir / n).read_bytes()
         return None
 
-    def last_input_job(self) -> Job | None:
+    def last_input_job(self, pid: str | None = None) -> Job | None:
         for j in sorted(self.jobs.values(), key=lambda j: -j.id):
-            if j.kind == "print" and j.state in (COMPLETED, ABORTED) and self.input_of(j) is not None:
+            if (j.kind == "print" and j.state in (COMPLETED, ABORTED) and (pid is None or j.profile == pid)
+                    and self.input_of(j) is not None):
                 return j
         return None
 
-    def _enqueue(self, name: str, data: bytes | None, kind: str = "print") -> Job:
+    def _enqueue(self, name: str, data: bytes | None, kind: str = "print",
+                 profile: str = profiles.DEFAULT_ID) -> Job:
         with self.lock:
-            j = Job(self.next_id, name, "label-bridge", "application/octet-stream", 1, kind)
+            j = Job(self.next_id, name, "label-bridge", "application/octet-stream", 1, kind, profile)
             self.next_id += 1
             self.jobs[j.id] = j
         j.data = data
@@ -192,38 +235,77 @@ class Printer:
     def reprint(self, jid: int) -> Job | None:
         j = self.jobs.get(jid)
         data = self.input_of(j) if j else None
-        return self._enqueue(f"Neudruck von #{jid}", data) if data else None
+        return self._enqueue(f"Neudruck von #{jid}", data, profile=j.profile) if data else None
 
     def reprint_last(self) -> Job | None:
         j = self.last_input_job()
         return self.reprint(j.id) if j else None
 
-    def test_print(self) -> Job:
-        return self._enqueue("Testdruck", None, kind="test")
+    def test_print(self, pid: str = profiles.DEFAULT_ID) -> Job:
+        return self._enqueue("Testdruck", None, kind="test", profile=pid)
 
-    def preview(self, cfg: dict) -> dict:
-        """PNG-Vorschauen (letztes Etikett, Testmuster) mit beliebiger Konfiguration, ohne zu drucken."""
-        res: dict = {"test": _png(testprint.render(cfg), 640)}
-        j = self.last_input_job()
+    def source_for(self, pid: str) -> tuple[bytes | None, str]:
+        """Dokument für Vorschau/Seiten-Editor: Beispielseite des Profils, sonst letzter Job."""
+        data = self.store.sample(pid)
+        if data:
+            return data, "Beispielseite"
+        j = self.last_input_job(pid) or self.last_input_job()
         if j:
+            return self.input_of(j), f"Druckjob #{j.id}"
+        return None, ""
+
+    def preview(self, cfg: dict, pid: str | None = None) -> dict:
+        """PNG-Vorschauen (Etikett, Testmuster) mit beliebiger Konfiguration, ohne zu drucken."""
+        res: dict = {"test": _png(testprint.render(cfg), 640)}
+        data, src = self.source_for(pid or cfg["profile"].get("id") or profiles.DEFAULT_ID)
+        if data:
+            res["source"] = src
             c = copy.deepcopy(cfg)
             c["output"] = {**c["output"], "backend": "file", "host": ""}
             try:
                 with tempfile.TemporaryDirectory() as tmp:
-                    process(self.input_of(j), c, Path(tmp), log=lambda m: None)
+                    process(data, c, Path(tmp), log=lambda m: None)
                     from PIL import Image
                     f = Path(tmp) / "label.png"
                     if not f.exists():
                         f = sorted(Path(tmp).glob("page*/label.png"))[0]
                     res["label"] = _png(Image.open(f), 640)
             except Exception as e:  # noqa: BLE001
+                res["error"] = str(e)
                 log.info("Vorschau nicht möglich: %s", e)
         return res
 
+    def page_image(self, pid: str, dpi: int = 72) -> tuple[bytes, float, float] | None:
+        """Erste Seite der Vorlage als PNG + Seitengröße in mm (für den Seiten-Editor)."""
+        data, _ = self.source_for(pid)
+        if not data:
+            return None
+        page = rasterin.load(data, dpi)[0]
+        img = page.image
+        if page.dpi != dpi:
+            from PIL import Image
+            img = img.resize((round(img.width * dpi / page.dpi), round(img.height * dpi / page.dpi)), Image.LANCZOS)
+        return _png(img), img.width / dpi * 25.4, img.height / dpi * 25.4
+
+    def auto_region(self, pid: str) -> dict | None:
+        """Startvorschlag für den Seiten-Editor: automatische Erkennung auf der Vorlage."""
+        data, _ = self.source_for(pid)
+        if not data:
+            return None
+        page = rasterin.load(data, 100)[0]
+        r = detect.locate(page.image, page.dpi) or detect.whole_page(page.image, page.dpi)
+        if r is None:
+            return None
+        mm = lambda v: round(v / page.dpi * 25.4, 1)  # noqa: E731
+        l, t, rr, b = r.box
+        return {"region_x_mm": mm(l), "region_y_mm": mm(t), "region_w_mm": mm(rr - l), "region_h_mm": mm(b - t)}
+
     # ------------------------------------------------------------ Attribute
-    def attributes(self, base_uri: str, admin_uri: str) -> list[Attr]:
-        s = self.cfg["server"]
-        busy = any(j.state == PROCESSING for j in self.jobs.values())
+    def attributes(self, base_uri: str, admin_uri: str, pid: str = profiles.DEFAULT_ID) -> list[Attr]:
+        cfg = self.pcfg(pid)
+        s = cfg["server"]
+        accepting = bool(cfg["profile"].get("enabled", True))
+        busy = any(j.state == PROCESSING and j.profile == pid for j in self.jobs.values())
         K, I, E, B, T, N, U, M, R = ipp.KEYWORD, ipp.INTEGER, ipp.ENUM, ipp.BOOLEAN, ipp.TEXT, ipp.NAME, ipp.URI, ipp.MIME, ipp.RESOLUTION
         A = lambda tag, name, *v: Attr(tag, name, list(v))  # noqa: E731
         return [
@@ -274,7 +356,7 @@ class Printer:
             A(E, "print-quality-default", 4), A(E, "print-quality-supported", 4),
             A(K, "print-rendering-intent-default", "auto"), A(K, "print-rendering-intent-supported", "auto"),
             A(K, "print-scaling-default", "none"), A(K, "print-scaling-supported", "none", "fit", "fill", "auto"),
-            A(T, "printer-device-id", "MFG:label-bridge;MDL:DHL-Etikett;CMD:PDF,PWGRaster,URF;CLS:PRINTER;"),
+            A(T, "printer-device-id", "MFG:label-bridge;MDL:Etikettendrucker;CMD:PDF,PWGRaster,URF;CLS:PRINTER;"),
             A(I, "printer-config-change-time", 1),
             A(ipp.DATETIME, "printer-config-change-date-time", self.start_dt),
             Attr(ipp.UNKNOWN, "printer-geo-location", [None]),
@@ -286,11 +368,11 @@ class Printer:
             A(ipp.DATETIME, "printer-current-time", _now_ipp()),
             A(K, "printer-get-attributes-supported", "document-format"),
             A(T, "printer-info", s.get("info", "A4-Versandetikett → Labeldrucker")),
-            A(B, "printer-is-accepting-jobs", True),
+            A(B, "printer-is-accepting-jobs", accepting),
             A(T, "printer-location", s.get("location", "")),
-            A(T, "printer-make-and-model", "label-bridge DHL-Etikett"),
+            A(T, "printer-make-and-model", "label-bridge Etikettendrucker"),
             A(U, "printer-more-info", admin_uri),
-            A(N, "printer-name", self.name),
+            A(N, "printer-name", s["name"]),
             A(T, "printer-organization", ""), A(T, "printer-organizational-unit", ""),
             A(R, "printer-resolution-default", (300, 300, 3)), A(R, "printer-resolution-supported", (300, 300, 3)),
             A(E, "printer-state", 4 if busy else 3),
@@ -300,8 +382,9 @@ class Printer:
             A(U, "printer-supply-info-uri", admin_uri),
             A(I, "printer-up-time", int(time.time() - self.start) + 1),
             A(U, "printer-uri-supported", base_uri),
-            A(U, "printer-uuid", f"urn:uuid:{self.uuid}"),
-            A(I, "queued-job-count", sum(j.state in (PENDING, PROCESSING) for j in self.jobs.values())),
+            A(U, "printer-uuid", f"urn:uuid:{self.uuid_for(pid)}"),
+            A(I, "queued-job-count", sum(j.state in (PENDING, PROCESSING) and j.profile == pid
+                                         for j in self.jobs.values())),
             A(R, "pwg-raster-document-resolution-supported", (300, 300, 3)),
             A(K, "pwg-raster-document-sheet-back", "normal"),
             A(K, "pwg-raster-document-type-supported", "sgray_8"),
@@ -332,12 +415,13 @@ class Printer:
         ]
 
     # ------------------------------------------------------------ Jobs
-    def new_job(self, req: ipp.Message) -> Job:
+    def new_job(self, req: ipp.Message, pid: str = profiles.DEFAULT_ID) -> Job:
         jattrs = req.group(ipp.JOB)
         copies = jattrs["copies"].values[0] if "copies" in jattrs else 1
         with self.lock:
             j = Job(self.next_id, req.op("job-name", "Etikett"), req.op("requesting-user-name", "anonymous"),
-                    req.op("document-format", "application/octet-stream"), max(1, min(int(copies), 99)))
+                    req.op("document-format", "application/octet-stream"), max(1, min(int(copies), 99)),
+                    profile=pid)
             self.next_id += 1
             self.jobs[j.id] = j
             # nur die letzten 200 Jobs im Speicher halten
@@ -354,7 +438,7 @@ class Printer:
             j = self.queue.get()
             if j.state != PENDING:
                 continue
-            cfg = self.cfg  # Momentaufnahme: Änderungen gelten ab dem nächsten Job
+            cfg = self.pcfg(j.profile)  # Momentaufnahme: Änderungen gelten ab dem nächsten Job
             j.state, j.reasons = PROCESSING, ["job-printing"]
             self.mqtt.publish("state", "printing", retain=True)
             stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -370,7 +454,7 @@ class Printer:
                 if j.kind == "test":
                     img = testprint.render(cfg)
                     if needs_printer(cfg):
-                        self.power.ensure_on(logf)
+                        self.power.ensure_on(logf, cfg)
                     result = output.deliver(img, cfg["output"], cfg["label"], j.dir)
                 else:
                     if j.data is None:
@@ -379,7 +463,7 @@ class Printer:
                         ext = ".pdf" if j.data[:5] == b"%PDF-" else ".bin"
                         (j.dir / f"input{ext}").write_bytes(j.data)
                     result = process(j.data, cfg, j.dir, log=logf, copies=j.copies,
-                                     before_output=lambda: self.power.ensure_on(logf))
+                                     before_output=lambda: self.power.ensure_on(logf, cfg))
                 (j.dir / "log.txt").write_text("\n".join(msgs + [result]))
                 j.state, j.reasons, j.message = COMPLETED, ["job-completed-successfully"], result
             except Exception as e:  # noqa: BLE001
@@ -390,7 +474,8 @@ class Printer:
             j.data = None
             self.power.schedule_off()
             names = {COMPLETED: "fertig", ABORTED: "Fehler"}
-            self.mqtt.publish("job", {"id": j.id, "name": j.name, "state": names.get(j.state, j.state),
+            self.mqtt.publish("job", {"id": j.id, "name": j.name, "profile": cfg["server"]["name"],
+                                      "state": names.get(j.state, j.state),
                                       "message": j.message, "time": dt.datetime.now().isoformat(timespec="seconds")},
                               retain=True)
             self.mqtt.publish("job/state", names.get(j.state, str(j.state)), retain=True)
@@ -431,9 +516,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.rfile.readline()
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
-    def _uris(self) -> tuple[str, str]:
+    def _uris(self, pid: str = profiles.DEFAULT_ID) -> tuple[str, str]:
         host = self.headers.get("Host") or f"{socket.gethostname()}:{self.server.server_address[1]}"
-        return f"ipp://{host}/ipp/print", f"http://{host}/"
+        return f"ipp://{host}/{Printer.rp(pid)}", f"http://{host}/"
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -451,12 +536,24 @@ class Handler(BaseHTTPRequestHandler):
             req = ipp.decode(body)
         except Exception:  # noqa: BLE001
             return self._send(400, b"", "text/plain")
-        resp = self.handle_ipp(req)
+        pid = self.profile_from_path()
+        if pid is None:
+            return self._send(404, b"", "text/plain")
+        resp = self.handle_ipp(req, pid)
         self._send(200, ipp.encode(resp), "application/ipp")
 
-    def handle_ipp(self, req: ipp.Message) -> ipp.Message:
+    def profile_from_path(self) -> str | None:
+        """/ipp/print → DHL-Profil, /ipp/print/<id>[/<job>] → Profil <id>."""
+        parts = [x for x in self.path.split("?")[0].split("/") if x]
+        if parts[:2] != ["ipp", "print"] or len(parts) == 2:
+            return profiles.DEFAULT_ID
+        if self.printer.store.get(parts[2]):
+            return parts[2]
+        return profiles.DEFAULT_ID if parts[2].isdigit() else None
+
+    def handle_ipp(self, req: ipp.Message, pid: str = profiles.DEFAULT_ID) -> ipp.Message:
         p = self.printer
-        base, admin = self._uris()
+        base, admin = self._uris(pid)
         ver = req.version if req.version[0] in (1, 2) else (2, 0)
         ops = [Attr(ipp.CHARSET, "attributes-charset", ["utf-8"]),
                Attr(ipp.LANG, "attributes-natural-language", ["en"])]
@@ -482,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
         requested = requested.values if requested else None
 
         if op == ipp.GET_PRINTER_ATTRIBUTES:
-            resp.groups.append((ipp.PRINTER, _filter(p.attributes(base, admin), requested)))
+            resp.groups.append((ipp.PRINTER, _filter(p.attributes(base, admin, pid), requested)))
             return resp
         if op == ipp.IDENTIFY_PRINTER:
             log.info("Identify-Printer angefordert")
@@ -492,11 +589,13 @@ class Handler(BaseHTTPRequestHandler):
             if fmt not in FORMATS:
                 resp.groups.append((ipp.UNSUPPORTED, [Attr(ipp.MIME, "document-format", [fmt])]))
                 return fail(ipp.FORMAT_UNSUPPORTED, f"Format {fmt} nicht unterstützt")
+            if not p.pcfg(pid)["profile"].get("enabled", True):
+                return fail(0x0506, "Profil ist deaktiviert")
             if op == ipp.VALIDATE_JOB:
                 return resp
             if op == ipp.PRINT_JOB and not req.data:
                 return fail(ipp.BAD_REQUEST, "Kein Dokument")
-            j = p.new_job(req)
+            j = p.new_job(req, pid)
             if op == ipp.PRINT_JOB:
                 p.submit(j, req.data)
             resp.groups.append((ipp.JOB, _filter(p.job_attributes(j, base),
@@ -513,8 +612,8 @@ class Handler(BaseHTTPRequestHandler):
         if op == ipp.GET_JOBS:
             which = req.op("which-jobs", "not-completed")
             done = {CANCELED, ABORTED, COMPLETED}
-            sel = [j for j in p.jobs.values()
-                   if which == "all" or (which == "completed") == (j.state in done)]
+            sel = [j for j in p.jobs.values() if j.profile == pid and
+                   (which == "all" or (which == "completed") == (j.state in done))]
             limit = req.op("limit") or len(sel)
             for j in sorted(sel, key=lambda j: -j.id)[:limit]:
                 resp.groups.append((ipp.JOB, _filter(p.job_attributes(j, base), requested or ["job-id", "job-uri"])))
@@ -587,14 +686,32 @@ class Handler(BaseHTTPRequestHandler):
         "noinput": ("bad", "Für diesen Job ist kein Original gespeichert."),
         "nolast": ("bad", "Noch kein Etikett zum Neudrucken vorhanden."),
         "on": ("ok", "Drucker-Strom eingeschaltet."), "off": ("ok", "Drucker-Strom ausgeschaltet."),
-        "reset": ("ok", "Einstellungen auf Ausgangswerte zurückgesetzt."),
+        "reset": ("ok", "Auf Ausgangswerte zurückgesetzt."),
         "saved": ("ok", "Gespeichert. Gilt ab dem nächsten Druckjob."),
         "saved_test": ("ok", "Gespeichert, Testdruck gestartet."),
+        "created": ("ok", "Profil angelegt. Erscheint in wenigen Sekunden als neuer Drucker auf dem Handy."),
+        "deleted": ("ok", "Profil gelöscht."), "nodelete": ("bad", "Das DHL-Standardprofil kann nicht gelöscht werden."),
+        "sample": ("ok", "Vorlage gespeichert. Jetzt den Bereich markieren."),
+        "nosample": ("bad", "Noch kein Druckjob vorhanden, der als Vorlage dienen kann."),
+        "noauto": ("bad", "Automatische Erkennung hat nichts gefunden – Bereich bitte von Hand ziehen."),
     }
 
     def _flash(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         return self.FLASH.get((q.get("m") or [""])[0])
+
+    def _html(self, body: bytes) -> None:
+        self._send(200, body, "text/html; charset=utf-8")
+
+    @staticmethod
+    def _merge(existing: dict, partial: dict, fields) -> dict:
+        """Overrides der gezeigten Felder ersetzen, alle anderen behalten."""
+        out = copy.deepcopy(existing)
+        for f in fields:
+            out.get(f.section, {}).pop(f.key, None)
+        for sec, vals in partial.items():
+            out.setdefault(sec, {}).update(vals)
+        return {k: v for k, v in out.items() if v}
 
     def handle_form(self, body: bytes):
         if not self._authorized():
@@ -603,9 +720,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "Anfrage von fremder Seite abgelehnt".encode(), "text/plain; charset=utf-8")
         p = self.printer
         path = self.path.split("?")[0]
+        parts = [x for x in path.split("/") if x]
+        if len(parts) == 3 and parts[0] == "profiles" and parts[2] == "sample":  # Roh-Upload (fetch)
+            if not p.store.get(parts[1]):
+                return self._send(404, b"Profil nicht gefunden", "text/plain")
+            try:
+                rasterin.sniff(body)
+                rasterin.load(body, 50)
+            except Exception:  # noqa: BLE001
+                return self._send(400, "Bitte ein PDF oder Bild hochladen.".encode(), "text/plain; charset=utf-8")
+            p.store.set_sample(parts[1], body)
+            return self._send(200, b"ok", "text/plain")
         form = {k: v[-1] for k, v in urllib.parse.parse_qs(body.decode("utf-8", "replace"),
                                                              keep_blank_values=True).items()}
-        back = "/settings" if "/settings" in (self.headers.get("Referer") or "") else "/"
+        back = urllib.parse.urlparse(self.headers.get("Referer") or "/").path or "/"
         if path == "/actions/test":
             p.test_print()
             return self._redirect(f"{back}?m=test")
@@ -619,14 +747,63 @@ class Handler(BaseHTTPRequestHandler):
             p.power.manual(on)
             return self._redirect(f"{back}?m={'on' if on else 'off'}")
         if path == "/actions/reset":
-            p.update_settings({})
+            p.update_global({})
             return self._redirect("/settings?m=reset")
         if path == "/settings":
-            return self.settings_post(form)
+            return self.global_post(form)
+        if path == "/profiles/new":
+            tpl = form.get("template", "region")
+            copy_from = tpl.split(":", 1)[1] if tpl.startswith("copy:") else None
+            pid = p.store.create(form.get("name", ""), "copy" if copy_from else tpl, copy_from)
+            p.profiles_changed()
+            target = "editor" if p.store.cfg(pid)["detect"]["method"] == "region" else ""
+            return self._redirect(f"/profiles/{pid}/{target}?m=created".replace("/?", "?"))
+        if len(parts) >= 2 and parts[0] == "profiles":
+            pid = parts[1]
+            if not p.store.get(pid):
+                return self._send(404, "Profil nicht gefunden".encode(), "text/plain; charset=utf-8")
+            sub = parts[2] if len(parts) > 2 else ""
+            if sub == "":
+                return self.profile_post(pid, form)
+            if sub == "editor":
+                return self.editor_post(pid, form)
+            if sub == "test":
+                p.test_print(pid)
+                return self._redirect(f"{back}?m=test")
+            if sub == "delete":
+                ok = p.store.delete(pid)
+                p.profiles_changed()
+                return self._redirect("/profiles?m=" + ("deleted" if ok else "nodelete"))
+            if sub == "duplicate":
+                new = p.store.create(p.store.name(pid), "copy", pid)
+                p.profiles_changed()
+                return self._redirect(f"/profiles/{new}?m=created")
+            if sub == "reset":
+                keep = {} if pid == profiles.DEFAULT_ID else {"server": {"name": p.store.name(pid)}}
+                p.update_profile(pid, keep)
+                return self._redirect(f"/profiles/{pid}?m=reset")
         return self._send(404, b"nicht gefunden", "text/plain")
 
-    def settings_post(self, form: dict):
+    # ---------------------------------------------------- Formulare
+    def global_post(self, form: dict):
         p = self.printer
+        st = p.store
+        cfg, overrides, errors = settings.parse_form(form, st.global_cfg(), p.base, settings.GLOBAL_FIELDS)
+        if errors:
+            body = web.settings_page(p.status(), cfg, p.base, overrides, errors,
+                                     ("bad", "Bitte die markierten Felder prüfen."))
+            return self._html(body)
+        p.update_global(self._merge(st.global_overrides, overrides, settings.GLOBAL_FIELDS))
+        log.info("Globale Einstellungen gespeichert")
+        return self._redirect("/settings?m=saved")
+
+    def _name_taken(self, pid: str, name: str) -> bool:
+        st = self.printer.store
+        return any(st.name(o) == name for o in st.ids() if o != pid)
+
+    def profile_post(self, pid: str, form: dict):
+        p = self.printer
+        st = p.store
         nudge = form.get("nudge", "")
         if nudge:  # Pfeiltasten: Versatz um 0,5 mm schieben (nur Vorschau)
             axis, delta = nudge[0], float(nudge[1:])
@@ -635,21 +812,76 @@ class Handler(BaseHTTPRequestHandler):
                 form[key] = f"{float(form.get(key, '0').replace(',', '.')) + delta:g}"
             except ValueError:
                 pass
-        cfg, overrides, errors = settings.parse_form(form, p.cfg, p.base)
+        base = st.profile_base(pid)
+        cfg, overrides, errors = settings.parse_form(form, p.pcfg(pid), base, settings.PROFILE_FIELDS)
+        if not errors and self._name_taken(pid, cfg["server"]["name"]):
+            errors["server.name"] = "Name wird schon von einem anderen Profil verwendet"
         action = "preview" if nudge else form.get("action", "preview")
         if errors or action == "preview":
             flash = ("bad", "Bitte die markierten Felder prüfen.") if errors else None
-            previews = p.preview(cfg) if not errors else p.preview(p.cfg)
-            body = web.settings_page(p.status(), cfg, p.base, overrides, errors, previews, flash,
-                                     unsaved=not errors)
-            return self._send(200, body, "text/html; charset=utf-8")
-        p.update_settings(overrides)
-        log.info("Einstellungen gespeichert: %s", ", ".join(f"{s}.{k}" for s, v in overrides.items() for k in v) or "keine Abweichungen")
+            previews = p.preview(cfg if not errors else p.pcfg(pid), pid)
+            body = web.profile_page(p.status(), pid, cfg, base, overrides, errors, previews,
+                                    pid == profiles.DEFAULT_ID, flash, unsaved=not errors)
+            return self._html(body)
+        if pid != profiles.DEFAULT_ID:  # Name eigener Profile immer festhalten
+            overrides.setdefault("server", {})["name"] = cfg["server"]["name"]
+        p.update_profile(pid, self._merge(st.get(pid)["overrides"], overrides, settings.PROFILE_FIELDS))
+        log.info("Profil %s gespeichert", pid)
         if action == "save_test":
-            p.test_print()
-            return self._redirect("/settings?m=saved_test")
-        return self._redirect("/settings?m=saved")
+            p.test_print(pid)
+            return self._redirect(f"/profiles/{pid}?m=saved_test")
+        return self._redirect(f"/profiles/{pid}?m=saved")
 
+    EDITOR_FIELDS = [f for f in settings.PROFILE_FIELDS if f.name in (
+        "detect.region_x_mm", "detect.region_y_mm", "detect.region_w_mm", "detect.region_h_mm",
+        "detect.region_trim", "detect.region_pages", "label.rotate")]
+
+    def editor_post(self, pid: str, form: dict):
+        p = self.printer
+        st = p.store
+        action = form.get("action", "preview")
+        if action == "use_last":
+            j = p.last_input_job(pid) or p.last_input_job()
+            if not j:
+                return self._redirect(f"/profiles/{pid}/editor?m=nosample")
+            st.set_sample(pid, p.input_of(j))
+            return self._redirect(f"/profiles/{pid}/editor?m=sample")
+        flash = None
+        if action == "auto":
+            found = p.auto_region(pid)
+            if found:
+                form.update({f"detect.{k}": str(v) for k, v in found.items()})
+            else:
+                flash = self.FLASH["noauto"]
+            action = "preview"
+        base = st.profile_base(pid)
+        cur = p.pcfg(pid)
+        cfg, partial, errors = settings.parse_form(form, cur, base, self.EDITOR_FIELDS)
+        cfg["detect"]["method"] = "region"
+        if errors or action == "preview":
+            if errors:
+                flash = ("bad", "Bitte die markierten Felder prüfen.")
+            return self._html(self.editor_html(pid, cfg if not errors else cur, flash, unsaved=not errors,
+                                               errors=errors))
+        partial.setdefault("detect", {})["method"] = "region"
+        fields = self.EDITOR_FIELDS + [f for f in settings.PROFILE_FIELDS if f.name == "detect.method"]
+        p.update_profile(pid, self._merge(st.get(pid)["overrides"], partial, fields))
+        log.info("Bereich für Profil %s gespeichert", pid)
+        if action == "save_test":
+            p.test_print(pid)
+            return self._redirect(f"/profiles/{pid}/editor?m=saved_test")
+        return self._redirect(f"/profiles/{pid}/editor?m=saved")
+
+    def editor_html(self, pid: str, cfg: dict, flash=None, unsaved=False, errors=None) -> bytes:
+        p = self.printer
+        img = p.page_image(pid)
+        _data, source = p.source_for(pid)
+        c = copy.deepcopy(cfg)
+        c["detect"]["method"] = "region"
+        previews = p.preview(c, pid) if img else {}
+        return web.editor_page(pid, cfg, (img[1], img[2]) if img else None, previews, source, flash, unsaved, errors)
+
+    # ---------------------------------------------------- Seiten
     def do_GET(self):
         p = self.printer
         path = self.path.split("?")[0]
@@ -657,10 +889,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, _icon(), "image/png")
         if not self._authorized():
             return
+        parts = [x for x in path.split("/") if x]
         if path.startswith("/jobs/"):
-            parts = path.split("/")
-            j = p.jobs.get(int(parts[2])) if len(parts) == 4 and parts[2].isdigit() else None
-            f = j.dir / parts[3] if j and j.dir and parts[3] in ("label.png", "label.pdf", "label.zpl", "input.pdf") else None
+            j = p.jobs.get(int(parts[1])) if len(parts) == 3 and parts[1].isdigit() else None
+            f = j.dir / parts[2] if j and j.dir and parts[2] in ("label.png", "label.pdf", "label.zpl", "input.pdf") else None
             if f and f.exists():
                 ctype = {"png": "image/png", "pdf": "application/pdf"}.get(f.suffix[1:], "text/plain")
                 return self._send(200, f.read_bytes(), ctype)
@@ -669,11 +901,31 @@ class Handler(BaseHTTPRequestHandler):
             import json
             return self._send(200, json.dumps(p.status(), ensure_ascii=False).encode(), "application/json")
         if path == "/settings":
-            body = web.settings_page(p.status(), p.cfg, p.base, p.overrides, {}, p.preview(p.cfg), self._flash())
-            return self._send(200, body, "text/html; charset=utf-8")
+            st = p.store
+            return self._html(web.settings_page(p.status(), st.global_cfg(), p.base, st.global_overrides, {},
+                                                self._flash()))
+        if path == "/profiles":
+            items = [{"id": pid, "cfg": p.pcfg(pid), "default": pid == profiles.DEFAULT_ID,
+                      "target": Printer.target(p.pcfg(pid))[0], "rp": Printer.rp(pid)} for pid in p.store.ids()]
+            return self._html(web.profiles_page(p.status(), items, self._flash()))
+        if len(parts) >= 2 and parts[0] == "profiles":
+            pid = parts[1]
+            if not p.store.get(pid):
+                return self._send(404, "Profil nicht gefunden".encode(), "text/plain; charset=utf-8")
+            sub = parts[2] if len(parts) > 2 else ""
+            if sub == "":
+                cfg = p.pcfg(pid)
+                return self._html(web.profile_page(p.status(), pid, cfg, p.store.profile_base(pid),
+                                                   p.store.get(pid)["overrides"], {}, p.preview(cfg, pid),
+                                                   pid == profiles.DEFAULT_ID, self._flash()))
+            if sub == "editor":
+                return self._html(self.editor_html(pid, p.pcfg(pid), self._flash()))
+            if sub == "page.png":
+                img = p.page_image(pid)
+                return self._send(200, img[0], "image/png") if img else self._send(404, b"", "text/plain")
         if path in ("/", "/index.html"):
             jobs = sorted(p.jobs.values(), key=lambda j: -j.id)
-            return self._send(200, web.jobs_page(p.status(), jobs, self._flash()), "text/html; charset=utf-8")
+            return self._html(web.jobs_page(p.status(), jobs, self._flash()))
         return self._send(404, b"nicht gefunden", "text/plain")
 
 
@@ -703,40 +955,90 @@ def lan_addresses(fixed: str = "") -> list[str]:
     return out
 
 
-def advertise(printer: Printer, port: int):
-    try:
-        from zeroconf import IPVersion, ServiceInfo, Zeroconf
-    except ImportError:
-        log.warning("python-zeroconf fehlt – Drucker wird nicht per mDNS angekündigt")
-        return None
-    ips = lan_addresses(printer.cfg["server"].get("advertise_ip", ""))
-    if not ips:
-        log.warning("keine LAN-Adresse gefunden – mDNS-Ankündigung übersprungen")
-        return None
-    zc = Zeroconf(interfaces=ips, ip_version=IPVersion.V4Only)
-    host = f"label-bridge-{socket.gethostname().split('.')[0]}.local."
-    addrs = [socket.inet_aton(ip) for ip in ips]
-    log.info("mDNS über %s", ", ".join(ips))
-    txt = {
-        "txtvers": "1", "qtotal": "1", "rp": "ipp/print", "ty": "label-bridge DHL-Etikett",
-        "product": "(label-bridge)", "note": printer.cfg["server"].get("location", ""),
-        "adminurl": f"http://{host[:-1]}:{port}/", "pdl": ",".join(FORMATS[:4]),
-        "UUID": printer.uuid, "URF": "V1.4,CP1,W8,RS300,IS1,MT1,PQ4", "Color": "F", "Duplex": "F",
-        "Copies": "T", "kind": "document", "PaperMax": "legal-A4", "priority": "0",
-    }
-    infos = []
-    for sub in ("", "_print._sub.", "_universal._sub."):
-        info = ServiceInfo(f"{sub}_ipp._tcp.local.", f"{printer.name}._ipp._tcp.local.", port=port,
-                           properties=txt, server=host, addresses=addrs)
-        infos.append(info)
-    zc.register_service(infos[0], allow_name_change=True)
-    for info in infos[1:]:
+class Advertiser:
+    """Kündigt jedes aktive Profil als eigenen IPP-Drucker per mDNS an; sync() gleicht Änderungen ab."""
+
+    def __init__(self, printer: Printer, port: int):
+        self.printer, self.port = printer, port
+        self.zc = None
+        self.host = ""
+        self.addrs: list[bytes] = []
+        self.registered: dict[str, tuple[tuple, list]] = {}  # pid → (Schlüssel, ServiceInfos)
+        self.lock = threading.Lock()
+
+    def start(self) -> bool:
         try:
-            zc.register_service(info, allow_name_change=True)
-        except Exception as e:  # noqa: BLE001 – Subtypen sind optional
-            log.debug("Subtyp nicht registriert: %s", e)
-    log.info("per mDNS angekündigt als „%s“ (_ipp._tcp, Port %d)", printer.name, port)
-    return zc
+            from zeroconf import IPVersion, Zeroconf
+        except ImportError:
+            log.warning("python-zeroconf fehlt – Drucker werden nicht per mDNS angekündigt")
+            return False
+        ips = lan_addresses(self.printer.cfg["server"].get("advertise_ip", ""))
+        if not ips:
+            log.warning("keine LAN-Adresse gefunden – mDNS-Ankündigung übersprungen")
+            return False
+        self.zc = Zeroconf(interfaces=ips, ip_version=IPVersion.V4Only)
+        self.host = f"label-bridge-{socket.gethostname().split('.')[0]}.local."
+        self.addrs = [socket.inet_aton(ip) for ip in ips]
+        log.info("mDNS über %s", ", ".join(ips))
+        self.sync(background=False)
+        return True
+
+    def _infos(self, pid: str, name: str, location: str) -> list:
+        from zeroconf import ServiceInfo
+
+        txt = {
+            "txtvers": "1", "qtotal": "1", "rp": Printer.rp(pid), "ty": "label-bridge Etikettendrucker",
+            "product": "(label-bridge)", "note": location,
+            "adminurl": f"http://{self.host[:-1]}:{self.port}/profiles/{pid}", "pdl": ",".join(FORMATS[:4]),
+            "UUID": self.printer.uuid_for(pid), "URF": "V1.4,CP1,W8,RS300,IS1,MT1,PQ4", "Color": "F",
+            "Duplex": "F", "Copies": "T", "kind": "document", "PaperMax": "legal-A4", "priority": "0",
+        }
+        return [ServiceInfo(f"{sub}_ipp._tcp.local.", f"{name}._ipp._tcp.local.", port=self.port,
+                            properties=txt, server=self.host, addresses=self.addrs)
+                for sub in ("", "_print._sub.", "_universal._sub.")]
+
+    def sync(self, background: bool = True) -> None:
+        if self.zc is None:
+            return
+        if background:
+            threading.Thread(target=self.sync, kwargs={"background": False}, daemon=True).start()
+            return
+        with self.lock:
+            p = self.printer
+            want = {}
+            for pid in p.store.ids():
+                c = p.store.cfg(pid)
+                if c["profile"].get("enabled", True):
+                    want[pid] = (c["server"]["name"], c["server"].get("location", ""))
+            for pid in list(self.registered):
+                if want.get(pid) != self.registered[pid][0]:
+                    for info in self.registered.pop(pid)[1]:
+                        try:
+                            self.zc.unregister_service(info)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    log.info("mDNS: Profil %s abgemeldet", pid)
+            for pid, key in want.items():
+                if pid in self.registered:
+                    continue
+                infos = self._infos(pid, *key)
+                done = []
+                for i, info in enumerate(infos):
+                    try:
+                        self.zc.register_service(info, allow_name_change=True)
+                        done.append(info)
+                    except Exception as e:  # noqa: BLE001 – Subtypen sind optional
+                        if i == 0:
+                            log.warning("mDNS: %s nicht angekündigt: %s", key[0], e)
+                            break
+                if done:
+                    self.registered[pid] = (key, done)
+                    log.info("per mDNS angekündigt als „%s“ (%s, Port %d)", key[0], Printer.rp(pid), self.port)
+
+    def close(self) -> None:
+        if self.zc:
+            self.zc.unregister_all_services()
+            self.zc.close()
 
 
 def main(argv=None) -> int:
@@ -760,12 +1062,15 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, _stop)
     port = int(cfg["server"]["port"])
     printer = Printer(cfg, settings.settings_path(a.config))
-    if printer.overrides:
-        log.info("Einstellungen aus der Weboberfläche: %s", printer.settings_file)
+    log.info("Profile: %s", ", ".join(f"{printer.store.name(i)} (/{Printer.rp(i)})" for i in printer.store.ids()))
     Handler.printer = printer
     printer.start_services()
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    zc = advertise(printer, port) if printer.cfg["server"].get("mdns", True) else None
+    adv = None
+    if printer.cfg["server"].get("mdns", True):
+        adv = Advertiser(printer, port)
+        if adv.start():
+            printer.advertiser = adv
     log.info("IPP-Drucker „%s“ lauscht auf Port %d (ipp://<host>:%d/ipp/print)", printer.name, port, port)
     try:
         httpd.serve_forever()
@@ -773,9 +1078,8 @@ def main(argv=None) -> int:
         pass
     finally:
         printer.mqtt.stop()
-        if zc:
-            zc.unregister_all_services()
-            zc.close()
+        if adv:
+            adv.close()
     return 0
 
 

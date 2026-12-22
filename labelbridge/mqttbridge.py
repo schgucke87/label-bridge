@@ -147,7 +147,7 @@ class MqttBridge:
         cfg, p = self.get_cfg(), self.prefix
         dp = (m.get("discovery_prefix") or "homeassistant").strip("/")
         node = f"label_bridge_{self.uuid[:8]}"
-        device = {"identifiers": [node], "name": cfg["server"]["name"], "manufacturer": "label-bridge",
+        device = {"identifiers": [node], "name": "label-bridge", "manufacturer": "label-bridge",
                   "model": "Virtueller Etikettendrucker",
                   "configuration_url": f"http://{_local_hint(cfg)}:{cfg['server']['port']}/"}
         avail = {"availability_topic": f"{p}/status"}
@@ -233,9 +233,10 @@ class Power:
             if on:
                 self.schedule_off()
 
-    def ensure_on(self, log_fn=None) -> None:
-        cfg = self.get_cfg()
-        pc, out = cfg["power"], cfg["output"]
+    def ensure_on(self, log_fn=None, cfg: dict | None = None) -> None:
+        """cfg: Profil-Konfiguration des Jobs (für Drucker-IP); Stromeinstellungen sind global."""
+        pc = self.get_cfg()["power"]
+        out = (cfg or self.get_cfg())["output"]
         if not pc.get("enabled"):
             return
         with self.lock:
